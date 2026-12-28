@@ -582,7 +582,6 @@
   position: relative;
   width: min(100%, 820px);
   flex: 1 0 auto;
-  align-self: stretch;
   display: flex;
   flex-direction: column;
   background:
@@ -632,7 +631,7 @@
 .pb-room-top {
   position: relative;
   z-index: 2;
-  padding: clamp(12px, 2.2vmin, 26px) clamp(16px, 5vw, 60px) clamp(10px, 2vmin, 20px);
+  padding: clamp(9px, 1.7vmin, 20px) clamp(16px, 5vw, 60px) clamp(6px, 1.3vmin, 13px);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, transparent 18%, transparent 86%, rgba(0, 0, 0, 0.3) 100%),
     repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.15) 0 2px, rgba(255, 255, 255, 0.06) 2px 4px, transparent 4px 72px),
@@ -650,7 +649,7 @@
   width: min(100%, 470px);
 }
 .pb-invite-plaque .pb-enamel {
-  padding: clamp(11px, 2.1vmin, 18px) clamp(14px, 3vmin, 26px) clamp(10px, 1.8vmin, 15px);
+  padding: clamp(9px, 1.6vmin, 14px) clamp(14px, 3vmin, 26px) clamp(8px, 1.4vmin, 12px);
   text-align: center;
 }
 
@@ -688,10 +687,32 @@
   color: #2a2118;
   font-family: "Courier New", ui-monospace, monospace;
   font-weight: 700;
-  font-size: clamp(21px, 4.6vmin, 40px);
+  font-size: clamp(19px, 3.9vmin, 34px);
   letter-spacing: 0.06em;
   line-height: 1.1;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
+  white-space: nowrap;
+}
+
+/* the code plate and its COPY button share one row */
+.pb-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(6px, 1.2vmin, 10px);
+  margin: clamp(7px, 1.4vmin, 12px) auto clamp(4px, 0.8vmin, 6px);
+}
+.pb-code-row .pb-code-plate {
+  flex: 1 1 180px;
+  width: auto;
+  max-width: 290px;
+  min-width: 0;
+  margin: 0;
+}
+.pb-code-copy {
+  flex: 0 0 auto;
+  padding: 0.66em 0.95em 0.62em;
   white-space: nowrap;
 }
 
@@ -701,14 +722,112 @@
   letter-spacing: 0.04em;
   color: #d7c193;
 }
-.pb-invite-foot {
-  margin-top: clamp(5px, 0.9vmin, 8px);
-  padding-top: clamp(5px, 0.9vmin, 8px);
+
+/* pairing status line under the note */
+.pb-invite-wait {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: clamp(4px, 0.8vmin, 7px);
+  font-family: var(--font-label), "Arial Narrow", Arial, sans-serif;
+  font-weight: 600;
+  font-size: clamp(10px, 1.5vmin, 12.5px);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #f2cf7c;
+}
+.pb-invite-wait i {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f2c14e;
+  box-shadow: 0 0 8px #f2c14e;
+  animation: pb-blink 1.4s ease-in-out infinite;
+}
+.pb-invite-warn {
+  margin-top: clamp(4px, 0.8vmin, 7px);
+  font-size: clamp(10px, 1.45vmin, 12px);
+  line-height: 1.25;
+  color: #ffb4a3;
+}
+
+/* join-a-partner's-booth form */
+.pb-join {
+  margin-top: clamp(5px, 1vmin, 9px);
+  padding-top: clamp(5px, 0.9vmin, 7px);
   border-top: 1px solid rgba(214, 176, 96, 0.35);
-  font-family: var(--font-plaque), Georgia, serif;
-  font-size: clamp(8px, 1.2vmin, 10px);
+}
+.pb-join-label {
+  display: block;
+  font-family: var(--font-label), "Arial Narrow", Arial, sans-serif;
+  font-weight: 600;
+  font-size: clamp(8.5px, 1.25vmin, 10.5px);
   letter-spacing: 0.2em;
-  color: #b89a62;
+  color: #d9bd7e;
+}
+.pb-join-row {
+  display: flex;
+  justify-content: center;
+  gap: 7px;
+  margin-top: clamp(5px, 0.9vmin, 8px);
+}
+.pb-join-input {
+  flex: 0 1 190px;
+  min-width: 0;
+  padding: 0.5em 0.7em 0.45em;
+  border-radius: 7px;
+  border: 1px solid #6f4f1e;
+  background: linear-gradient(180deg, #fdf4df 0%, #f0dfbd 60%, #e8d3a8 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(90, 60, 15, 0.35),
+    0 1px 0 rgba(255, 245, 215, 0.18);
+  color: #2a2118;
+  font-family: "Courier New", ui-monospace, monospace;
+  font-weight: 700;
+  font-size: clamp(13px, 2.1vmin, 17px);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+}
+.pb-join-input::placeholder {
+  color: rgba(70, 50, 20, 0.45);
+}
+.pb-join-input:focus-visible {
+  outline: 2px solid #ffe08a;
+  outline-offset: 2px;
+}
+.pb-join-btn {
+  flex: 0 0 auto;
+  padding: 0.62em 1em 0.58em;
+}
+.pb-join-error {
+  margin-top: 6px;
+  font-size: clamp(10px, 1.45vmin, 12px);
+  color: #ffb4a3;
+}
+.pb-link-leave {
+  margin-top: clamp(7px, 1.2vmin, 10px);
+  padding: 0.3em 0.6em;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-family: var(--font-label), "Arial Narrow", Arial, sans-serif;
+  font-weight: 600;
+  font-size: clamp(9.5px, 1.35vmin, 11px);
+  letter-spacing: 0.18em;
+  color: #d7c193;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pb-link-leave:hover {
+  color: #ffe6a8;
+}
+.pb-link-leave:focus-visible {
+  outline: 2px solid #ffe08a;
+  outline-offset: 3px;
+  border-radius: 4px;
 }
 
 /* ---- the two screens, lamps and counter ---------------------------------------------------- */

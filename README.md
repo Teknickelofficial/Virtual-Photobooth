@@ -1,2 +1,0 @@
-# Virtual-Photobooth
-Virtual PhotoBooth

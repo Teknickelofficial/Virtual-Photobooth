@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
-export type FeedKind = "camera" | "shared" | "demo";
+export type FeedKind = "camera" | "shared" | "demo" | "partner";
 
 export type FeedSlot = {
   index: 0 | 1;
@@ -309,7 +309,11 @@ function drawDemoSitter(ctx: CanvasRenderingContext2D, which: 0 | 1, t: number) 
   ctx.fillRect(0, 0, W, H);
 }
 
-function createDemoSlot(index: 0 | 1, onDispose: (fn: () => void) => void): FeedSlot {
+export function createDemoSlot(
+  index: 0 | 1,
+  onDispose: (fn: () => void) => void,
+  status = "Demo feed",
+): FeedSlot {
   const canvas = document.createElement("canvas");
   canvas.width = DEMO_W;
   canvas.height = DEMO_H;
@@ -329,7 +333,7 @@ function createDemoSlot(index: 0 | 1, onDispose: (fn: () => void) => void): Feed
     index,
     kind: "demo",
     label: `Camera ${index + 1}`,
-    status: "Demo feed",
+    status,
     draw: (c, dx, dy, dw, dh, mirror = true) => drawCover(c, canvas, dx, dy, dw, dh, mirror),
   };
 }
@@ -349,6 +353,36 @@ function makeVideo(stream: MediaStream) {
   return v;
 }
 
+/**
+ * A slot that draws a MediaStream — our own camera or the partner's camera arriving over
+ * WebRTC. The hidden <video> is removed when `dispose()` runs (the stream itself is owned by
+ * whoever created it).
+ */
+export function createStreamSlot(
+  stream: MediaStream,
+  index: 0 | 1,
+  kind: FeedKind,
+  status: string,
+): { slot: FeedSlot; dispose: () => void } {
+  const video = makeVideo(stream);
+  void waitForVideo(video);
+  const slot: FeedSlot = {
+    index,
+    kind,
+    label: `Camera ${index + 1}`,
+    status,
+    draw: (c, dx, dy, dw, dh, mirror = true) => drawCover(c, video, dx, dy, dw, dh, mirror),
+  };
+  return {
+    slot,
+    dispose: () => {
+      video.pause();
+      video.srcObject = null;
+      video.remove();
+    },
+  };
+}
+
 function waitForVideo(v: HTMLVideoElement): Promise<void> {
   if (v.readyState >= 2 && v.videoWidth > 0) return Promise.resolve();
   return new Promise((resolve) => {
@@ -364,7 +398,9 @@ function waitForVideo(v: HTMLVideoElement): Promise<void> {
   });
 }
 
-async function openRealSlots(onDispose: (fn: () => void) => void): Promise<[FeedSlot, FeedSlot]> {
+async function openRealSlots(
+  onDispose: (fn: () => void) => void,
+): Promise<{ slots: [FeedSlot, FeedSlot]; stream: MediaStream }> {
   const md = navigator.mediaDevices;
   if (!md?.getUserMedia) throw new Error("unsupported");
 
@@ -429,9 +465,9 @@ async function openRealSlots(onDispose: (fn: () => void) => void): Promise<[Feed
   const firstSlot = slot(0, firstVideo, "camera", firstLabel.slice(0, 28), "Live");
   if (secondStream && secondVideo) {
     const secondLabel = secondStream.getVideoTracks()[0]?.label?.trim() || "Camera 2";
-    return [firstSlot, slot(1, secondVideo, "camera", secondLabel.slice(0, 28), "Live")];
+    return { slots: [firstSlot, slot(1, secondVideo, "camera", secondLabel.slice(0, 28), "Live")], stream: first };
   }
-  return [firstSlot, slot(1, firstVideo, "shared", "Camera 2", "Same camera")];
+  return { slots: [firstSlot, slot(1, firstVideo, "shared", "Camera 2", "Same camera")], stream: first };
 }
 
 function explainCameraError(err: unknown) {
@@ -451,6 +487,8 @@ function explainCameraError(err: unknown) {
 export type CameraFeeds = {
   loading: boolean;
   slots: [FeedSlot, FeedSlot] | null;
+  /** the first real camera stream (null while the feeds are demos) — sent to a paired partner */
+  localStream: MediaStream | null;
   /** set when the feeds are demos (or a camera couldn't be used) */
   notice: string;
   retry: () => void;
@@ -460,13 +498,14 @@ export function useCameraFeeds(enabled: boolean): CameraFeeds {
   const [state, setState] = useState<{
     loading: boolean;
     slots: [FeedSlot, FeedSlot] | null;
+    localStream: MediaStream | null;
     notice: string;
-  }>({ loading: false, slots: null, notice: "" });
+  }>({ loading: false, slots: null, localStream: null, notice: "" });
   const [nonce, setNonce] = useState(0);
 
   useEffect(() => {
     if (!enabled) {
-      setState({ loading: false, slots: null, notice: "" });
+      setState({ loading: false, slots: null, localStream: null, notice: "" });
       return;
     }
     let cancelled = false;
@@ -480,20 +519,23 @@ export function useCameraFeeds(enabled: boolean): CameraFeeds {
       while (disposers.length) disposers.pop()!();
     };
 
-    setState({ loading: true, slots: null, notice: "" });
+    setState({ loading: true, slots: null, localStream: null, notice: "" });
 
     void (async () => {
       let slots: [FeedSlot, FeedSlot];
+      let localStream: MediaStream | null = null;
       let notice = "";
       try {
-        slots = await openRealSlots(onDispose);
+        const opened = await openRealSlots(onDispose);
+        slots = opened.slots;
+        localStream = opened.stream;
       } catch (err) {
         if (cancelled) return;
         notice = explainCameraError(err);
         slots = [createDemoSlot(0, onDispose), createDemoSlot(1, onDispose)];
       }
       if (cancelled) return;
-      setState({ loading: false, slots, notice });
+      setState({ loading: false, slots, localStream, notice });
     })();
 
     return dispose;
