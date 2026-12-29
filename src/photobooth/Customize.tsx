@@ -298,7 +298,7 @@ export function Customize({
     sfx.unlock();
     sfx.click();
     setColorIdx(i);
-    setTool("brush");
+    setTool((current) => (current === "fill" ? "fill" : "brush"));
   };
   const chooseSticker = (i: number) => {
     sfx.unlock();
