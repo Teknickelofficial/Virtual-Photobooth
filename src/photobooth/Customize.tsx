@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { RotateCcw, Sparkles } from "lucide-react";
+import { PaintBucket, RotateCcw, Sparkles } from "lucide-react";
 import { sfx } from "./sound";
 import {
   BRUSH_SIZE,
@@ -11,6 +11,7 @@ import {
   drawAnnotations,
   emptyAnnotations,
   isOnPaper,
+  renderFrameFill,
   renderFinishedStrip,
   stripToJpegDataUrl,
   type Annotations,
@@ -20,7 +21,7 @@ import {
 import { ScrollFlourish, StickerIcon } from "./ui";
 import { anchorStyle, useStage, useStageFallback } from "../three/Stage";
 
-type Tool = "brush" | "sticker";
+type Tool = "brush" | "fill" | "sticker";
 
 type Drag =
   | { type: "brush"; lifted: boolean }
@@ -56,6 +57,7 @@ export function Customize({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const compositeRef = useRef<HTMLCanvasElement | null>(null);
   const annRef = useRef<Annotations>(emptyAnnotations());
+  const frameBaseRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<Drag>(null);
   const rafRef = useRef(0);
   const baseRef = useRef(base);
@@ -82,6 +84,7 @@ export function Customize({
   /* ---- painting: on-screen canvas (interactive surface) + 3D strip texture ---- */
   const paint = useCallback(() => {
     rafRef.current = 0;
+    const displayBase = frameBaseRef.current ?? baseRef.current;
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
@@ -103,7 +106,7 @@ export function Customize({
         ctx.imageSmoothingQuality = "high";
         ctx.save();
         ctx.scale(s, s);
-        ctx.drawImage(baseRef.current, 0, 0, STRIP_W, STRIP_H);
+        ctx.drawImage(displayBase, 0, 0, STRIP_W, STRIP_H);
         drawAnnotations(ctx, annRef.current);
         ctx.restore();
       }
@@ -123,7 +126,7 @@ export function Customize({
         cctx.setTransform(1, 0, 0, 1, 0, 0);
         cctx.imageSmoothingEnabled = true;
         cctx.imageSmoothingQuality = "high";
-        cctx.drawImage(baseRef.current, 0, 0, comp.width, comp.height);
+        cctx.drawImage(displayBase, 0, 0, comp.width, comp.height);
         cctx.save();
         cctx.scale(comp.width / STRIP_W, comp.height / STRIP_H);
         drawAnnotations(cctx, annRef.current);
@@ -144,7 +147,7 @@ export function Customize({
 
   /* brush / sticker tool drives the 3D brush pose */
   useEffect(() => {
-    engine?.setActiveTool(tool);
+    engine?.setActiveTool(tool === "sticker" ? "sticker" : "brush");
   }, [engine, tool]);
 
   useEffect(() => {
@@ -178,6 +181,14 @@ export function Customize({
     e.preventDefault();
     sfx.unlock();
     const [x, y] = toStrip(e.clientX, e.clientY);
+
+    if (tool === "fill") {
+      frameBaseRef.current = renderFrameFill(baseRef.current, PALETTE[colorIdx].value);
+      sfx.click();
+      schedule();
+      bump();
+      return;
+    }
 
     if (tool === "brush") {
       if (!isOnPaper(x, y)) {
@@ -295,9 +306,15 @@ export function Customize({
     setStickerIdx(i);
     setTool("sticker");
   };
+  const chooseFill = () => {
+    sfx.unlock();
+    sfx.click();
+    setTool("fill");
+  };
   const reset = () => {
     if (doneRef.current) return;
     annRef.current = emptyAnnotations();
+    frameBaseRef.current = null;
     dragRef.current = null;
     sfx.whoosh();
     schedule();
@@ -309,17 +326,22 @@ export function Customize({
     dragRef.current = null;
     sfx.click();
     sfx.chime();
-    const finished = renderFinishedStrip(base, annRef.current);
+    const finished = renderFinishedStrip(frameBaseRef.current ?? base, annRef.current);
     const jpeg = stripToJpegDataUrl(finished, 720, 0.82);
     onDone(finished, jpeg);
   };
 
   void rev; // re-render trigger for `hasMarks`
-  const hasMarks = annRef.current.strokes.length > 0 || annRef.current.stickers.length > 0;
+  const hasMarks =
+    frameBaseRef.current !== null ||
+    annRef.current.strokes.length > 0 ||
+    annRef.current.stickers.length > 0;
   const hint =
     tool === "brush"
       ? `${PALETTE[colorIdx].name} brush · drag on the white paper to paint — it won't mark your photos.`
-      : `${STICKERS[stickerIdx].name} sticker · tap the strip to place it, then drag it wherever you like.`;
+      : tool === "fill"
+        ? `Tap the strip to fill its frame ${PALETTE[colorIdx].name}. The photos and Virtual Photobooth logo stay unchanged.`
+        : `${STICKERS[stickerIdx].name} sticker · tap the strip to place it, then drag it wherever you like.`;
 
   const stripWrapProps = {
     ref: wrapRef,
@@ -328,7 +350,7 @@ export function Customize({
     style: mode === "wide" ? anchorStyle(anchors, "strip", { pad: 2 }) : undefined,
     role: "img" as const,
     "aria-label":
-      "Photo strip. Drag on the white paper with the brush, or place and drag stickers.",
+      "Photo strip. Paint the paper, bucket-fill the frame, or place and drag stickers.",
     onPointerDown,
     onPointerMove,
     onPointerUp: endDrag,
@@ -341,7 +363,7 @@ export function Customize({
   /* ---- control builders ---- */
   const panButton = (i: number, variant: "hit" | "pad") => {
     const p = PALETTE[i];
-    const active = tool === "brush" && colorIdx === i;
+    const active = (tool === "brush" || tool === "fill") && colorIdx === i;
     if (variant === "hit") {
       return (
         <button
@@ -421,6 +443,16 @@ export function Customize({
 
   const actionsNode = (
     <>
+      <button
+        type="button"
+        className={`pb-btn-ghost pb-fill-tool${tool === "fill" ? " active" : ""}`}
+        onClick={chooseFill}
+        aria-pressed={tool === "fill"}
+        title="Fill the photo strip frame with the selected color"
+      >
+        <PaintBucket size={15} strokeWidth={2.6} aria-hidden="true" />
+        BUCKET FILL
+      </button>
       <button type="button" className="pb-btn-ghost" onClick={reset} disabled={!hasMarks}>
         <RotateCcw size={15} strokeWidth={2.6} aria-hidden="true" />
         RESET
