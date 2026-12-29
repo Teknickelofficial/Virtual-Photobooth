@@ -1647,7 +1647,7 @@
   pointer-events: none;
 }
 
-/* RESET + DONE & SHARE laid over the front edge of the 3D table */
+/* Bucket fill, RESET and DONE & SHARE controls on the front edge of the 3D table */
 .pb-actions-anchored {
   position: absolute;
   z-index: 4;
