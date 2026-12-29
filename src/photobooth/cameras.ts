@@ -348,7 +348,8 @@ function makeVideo(stream: MediaStream) {
   v.playsInline = true;
   v.autoplay = true;
   v.srcObject = stream;
-  v.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0";
+  v.style.cssText =
+    "position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none;z-index:-1";
   document.body.appendChild(v);
   return v;
 }
@@ -365,7 +366,9 @@ export function createStreamSlot(
   status: string,
 ): { slot: FeedSlot; dispose: () => void } {
   const video = makeVideo(stream);
-  void waitForVideo(video);
+  void video.play().catch((err: unknown) => {
+    console.error("Unable to start camera feed playback.", err);
+  });
   const slot: FeedSlot = {
     index,
     kind,
@@ -385,16 +388,24 @@ export function createStreamSlot(
 
 function waitForVideo(v: HTMLVideoElement): Promise<void> {
   if (v.readyState >= 2 && v.videoWidth > 0) return Promise.resolve();
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let done = false;
     const finish = () => {
       if (done) return;
+      if (v.readyState < 2 || v.videoWidth === 0) return;
       done = true;
+      window.clearTimeout(timeout);
       v.removeEventListener("loadeddata", finish);
       resolve();
     };
+    const timeout = window.setTimeout(() => {
+      if (done) return;
+      done = true;
+      v.removeEventListener("loadeddata", finish);
+      reject(new Error("Camera playback started but no video frames arrived."));
+    }, 2500);
     v.addEventListener("loadeddata", finish);
-    window.setTimeout(finish, 2500);
+    finish();
   });
 }
 
@@ -414,6 +425,7 @@ async function openRealSlots(
     firstVideo.srcObject = null;
     firstVideo.remove();
   });
+  await firstVideo.play();
   await waitForVideo(firstVideo);
 
   const firstTrack = first.getVideoTracks()[0];
@@ -437,6 +449,7 @@ async function openRealSlots(
         v.srcObject = null;
         v.remove();
       });
+      await v.play();
       await waitForVideo(v);
       secondStream = s;
       secondVideo = v;
