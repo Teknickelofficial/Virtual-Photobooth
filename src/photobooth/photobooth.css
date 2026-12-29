@@ -266,6 +266,15 @@
     0 2px 0 #22150a,
     0 8px 14px -8px rgba(0, 0, 0, 0.6);
 }
+.pb-btn-ghost.pb-fill-tool.active {
+  color: #fff5d5;
+  border-color: #e0b85e;
+  background: linear-gradient(180deg, #9a2d26 0%, #671c19 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 230, 190, 0.35),
+    0 0 0 2px rgba(255, 224, 138, 0.72),
+    0 8px 14px -8px rgba(0, 0, 0, 0.6);
+}
 .pb-btn-gold:hover:not(:disabled),
 .pb-btn-red:hover:not(:disabled),
 .pb-btn-ghost:hover:not(:disabled) {
@@ -1638,7 +1647,7 @@
   pointer-events: none;
 }
 
-/* RESET + DONE & SHARE laid over the front edge of the 3D table */
+/* Bucket fill, RESET and DONE & SHARE controls on the front edge of the 3D table */
 .pb-actions-anchored {
   position: absolute;
   z-index: 4;
@@ -1681,6 +1690,9 @@
 }
 .pb-strip-wrap.sticker {
   cursor: copy;
+}
+.pb-strip-wrap.fill {
+  cursor: cell;
 }
 /* wide layout: the transparent (invisible) strip surface sits exactly over the 3D strip, which the
    engine repaints live from the same strokes */

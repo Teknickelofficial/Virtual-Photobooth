@@ -150,6 +150,43 @@ function ornamentRule(ctx: CanvasRenderingContext2D, y: number, color: string) {
   ctx.fillRect(cx + 22, y, 22, 2.2);
 }
 
+function brandInkFor(fill: string) {
+  const match = /^#([0-9a-f]{6})$/i.exec(fill);
+  if (!match) return "#2a2520";
+  const value = Number.parseInt(match[1], 16);
+  const r = (value >> 16) & 255;
+  const g = (value >> 8) & 255;
+  const b = value & 255;
+  return (r * 299 + g * 587 + b * 114) / 1000 < 145 ? "#fcfaf5" : "#2a2520";
+}
+
+function drawStripHeader(ctx: CanvasRenderingContext2D, ink: string) {
+  ctx.fillStyle = ink;
+  ctx.textBaseline = "alphabetic";
+  ctx.font = "700 48px Plaque, Georgia, 'Times New Roman', serif";
+  spacedText(ctx, "VIRTUAL PHOTOBOOTH", STRIP_W / 2, 62, 7);
+  ctx.save();
+  ctx.globalAlpha = 0.72;
+  ornamentRule(ctx, 80, ink);
+  ctx.restore();
+}
+
+function drawStripFooter(ctx: CanvasRenderingContext2D, ink: string) {
+  const fy = STRIP_H - FOOTER_H;
+  ctx.save();
+  ctx.globalAlpha = 0.72;
+  ornamentRule(ctx, fy + 30, ink);
+  ctx.restore();
+  ctx.fillStyle = ink;
+  ctx.font = "700 46px Plaque, Georgia, 'Times New Roman', serif";
+  spacedText(ctx, "VIRTUAL", STRIP_W / 2, fy + 92, 12);
+  spacedText(ctx, "PHOTOBOOTH", STRIP_W / 2, fy + 142, 9);
+  ctx.font = "600 17px Label, 'Arial Narrow', Arial, sans-serif";
+  ctx.globalAlpha = 0.6;
+  spacedText(ctx, "KEEP THIS STRIP FOREVER", STRIP_W / 2, fy + 174, 5);
+  ctx.globalAlpha = 1;
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Photo capture
  * ---------------------------------------------------------------------------------------------- */
@@ -216,11 +253,7 @@ export function renderBaseStrip(photos: HTMLCanvasElement[]): HTMLCanvasElement 
   }
 
   // header
-  ctx.fillStyle = ink;
-  ctx.textBaseline = "alphabetic";
-  ctx.font = "700 48px Plaque, Georgia, 'Times New Roman', serif";
-  spacedText(ctx, "VIRTUAL PHOTOBOOTH", STRIP_W / 2, 62, 7);
-  ornamentRule(ctx, 80, "rgba(42,37,32,0.72)");
+  drawStripHeader(ctx, ink);
 
   // photos
   for (let i = 0; i < PHOTO_COUNT; i++) {
@@ -263,16 +296,33 @@ export function renderBaseStrip(photos: HTMLCanvasElement[]): HTMLCanvasElement 
   }
 
   // footer wordmark
-  const fy = STRIP_H - FOOTER_H;
-  ornamentRule(ctx, fy + 30, "rgba(42,37,32,0.72)");
-  ctx.fillStyle = ink;
-  ctx.font = "700 46px Plaque, Georgia, 'Times New Roman', serif";
-  spacedText(ctx, "VIRTUAL", STRIP_W / 2, fy + 92, 12);
-  spacedText(ctx, "PHOTOBOOTH", STRIP_W / 2, fy + 142, 9);
-  ctx.font = "600 17px Label, 'Arial Narrow', Arial, sans-serif";
-  ctx.fillStyle = "rgba(42,37,32,0.6)";
-  spacedText(ctx, "KEEP THIS STRIP FOREVER", STRIP_W / 2, fy + 174, 5);
+  drawStripFooter(ctx, ink);
 
+  return c;
+}
+
+/** Recolor the strip paper while keeping the photos and printed Virtual Photobooth branding. */
+export function renderFrameFill(base: HTMLCanvasElement, fill: string): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = STRIP_W;
+  c.height = STRIP_H;
+  const ctx = c.getContext("2d");
+  if (!ctx) return c;
+  ctx.fillStyle = fill;
+  ctx.fillRect(0, 0, STRIP_W, STRIP_H);
+
+  for (let i = 0; i < PHOTO_COUNT; i++) {
+    const r = cellRect(i);
+    ctx.save();
+    roundRectPath(ctx, r.x, r.y, r.w, r.h, 10);
+    ctx.clip();
+    ctx.drawImage(base, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+    ctx.restore();
+  }
+
+  const ink = brandInkFor(fill);
+  drawStripHeader(ctx, ink);
+  drawStripFooter(ctx, ink);
   return c;
 }
 
