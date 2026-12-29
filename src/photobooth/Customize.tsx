@@ -18,6 +18,7 @@ import {
   type StickerKind,
 } from "./strip";
 import { ScrollFlourish, StickerIcon } from "./ui";
+import { anchorStyle, useStage, useStageFallback } from "../three/Stage";
 
 type Tool = "brush" | "sticker";
 
@@ -36,8 +37,12 @@ const stickerBounds = (x: number, y: number): Pt => [
 ];
 
 /**
- * Scene 4 — the customizing table. The base strip sits on a burlap mat; a brush paints on the
- * white paper only (never across the photos) and 3D stickers can be dropped and dragged around.
+ * Scene 4 — the customising table. The 3D stage renders the tabletop, the paint pots, the 3D
+ * sticker tokens, the brush and a live copy of the strip (its canvas texture is updated on every
+ * stroke). On large screens the HTML controls sit transparently over their 3D counterparts
+ * (pans, tokens, action bar, title plaque). On phones those 3D objects are too small to be
+ * comfortable touch targets, so an opaque "studio dock" below the table offers the live strip,
+ * the palette, the stickers and the action buttons at full size.
  */
 export function Customize({
   base,
@@ -46,8 +51,10 @@ export function Customize({
   base: HTMLCanvasElement;
   onDone: (finished: HTMLCanvasElement, jpeg: string) => void;
 }) {
+  const { engine, anchors } = useStage();
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const compositeRef = useRef<HTMLCanvasElement | null>(null);
   const annRef = useRef<Annotations>(emptyAnnotations());
   const dragRef = useRef<Drag>(null);
   const rafRef = useRef(0);
@@ -60,38 +67,85 @@ export function Customize({
   const [rev, setRev] = useState(0);
   const doneRef = useRef(false);
 
-  /* ---- painting the preview canvas (strip units → canvas pixels) ---- */
+  const hasAnchors = !!anchors.strip && !!anchors.mat;
+  const compact = hasAnchors && (anchors.mat ? anchors.mat.w < 180 : anchors.strip.w < 100);
+  const fallback = useStageFallback(hasAnchors);
+  // "pending": 3D is alive and this scene is about to publish its anchors — show nothing over it
+  const mode: "wide" | "compact" | "fallback" | "pending" = !hasAnchors
+    ? fallback
+      ? "fallback"
+      : "pending"
+    : compact
+      ? "compact"
+      : "wide";
+
+  /* ---- painting: on-screen canvas (interactive surface) + 3D strip texture ---- */
   const paint = useCallback(() => {
     rafRef.current = 0;
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
     const rect = wrap.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(2, Math.round(rect.width * dpr));
-    const h = Math.max(2, Math.round(rect.height * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+    if (rect.width >= 2 && rect.height >= 2) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(2, Math.round(rect.width * dpr));
+      const h = Math.max(2, Math.round(rect.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        const s = w / STRIP_W;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.save();
+        ctx.scale(s, s);
+        ctx.drawImage(baseRef.current, 0, 0, STRIP_W, STRIP_H);
+        drawAnnotations(ctx, annRef.current);
+        ctx.restore();
+      }
     }
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    const s = w / STRIP_W;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.save();
-    ctx.scale(s, s);
-    ctx.drawImage(baseRef.current, 0, 0, STRIP_W, STRIP_H);
-    drawAnnotations(ctx, annRef.current);
-    ctx.restore();
-  }, []);
+
+    // keep the strip on the 3D tabletop in sync (same pixels the finished strip will have)
+    if (engine && hasAnchors) {
+      let comp = compositeRef.current;
+      if (!comp) {
+        comp = document.createElement("canvas");
+        comp.width = 600;
+        comp.height = Math.round((600 * STRIP_H) / STRIP_W);
+        compositeRef.current = comp;
+      }
+      const cctx = comp.getContext("2d");
+      if (cctx) {
+        cctx.setTransform(1, 0, 0, 1, 0, 0);
+        cctx.imageSmoothingEnabled = true;
+        cctx.imageSmoothingQuality = "high";
+        cctx.drawImage(baseRef.current, 0, 0, comp.width, comp.height);
+        cctx.save();
+        cctx.scale(comp.width / STRIP_W, comp.height / STRIP_H);
+        drawAnnotations(cctx, annRef.current);
+        cctx.restore();
+        engine.setStripCanvas(comp);
+      }
+    }
+  }, [engine, hasAnchors]);
 
   const schedule = useCallback(() => {
     if (!rafRef.current) rafRef.current = requestAnimationFrame(paint);
   }, [paint]);
+
+  /* initial strip on the 3D table + whenever the base changes */
+  useEffect(() => {
+    engine?.setStripCanvas(base);
+  }, [engine, base]);
+
+  /* brush / sticker tool drives the 3D brush pose */
+  useEffect(() => {
+    engine?.setActiveTool(tool);
+  }, [engine, tool]);
 
   useEffect(() => {
     schedule();
@@ -104,7 +158,7 @@ export function Customize({
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     };
-  }, [schedule]);
+  }, [schedule, mode]);
 
   /* ---- pointer helpers ---- */
   const toStrip = (clientX: number, clientY: number): Pt => {
@@ -120,7 +174,7 @@ export function Customize({
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const wrap = wrapRef.current;
-    if (!wrap) return;
+    if (!wrap || doneRef.current) return;
     e.preventDefault();
     sfx.unlock();
     const [x, y] = toStrip(e.clientX, e.clientY);
@@ -170,7 +224,11 @@ export function Customize({
       }
       sfx.pluck();
     }
-    wrap.setPointerCapture(e.pointerId);
+    try {
+      wrap.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer capture unavailable */
+    }
     schedule();
     bump();
   };
@@ -256,111 +314,216 @@ export function Customize({
     onDone(finished, jpeg);
   };
 
-  const hasMarks = rev >= 0 && (annRef.current.strokes.length > 0 || annRef.current.stickers.length > 0);
+  void rev; // re-render trigger for `hasMarks`
+  const hasMarks = annRef.current.strokes.length > 0 || annRef.current.stickers.length > 0;
   const hint =
     tool === "brush"
-      ? "Drag the brush over the white paper to paint. It won't mark your photos."
-      : "Click the strip to place a sticker, then drag it wherever you like.";
+      ? `${PALETTE[colorIdx].name} brush · drag on the white paper to paint — it won't mark your photos.`
+      : `${STICKERS[stickerIdx].name} sticker · tap the strip to place it, then drag it wherever you like.`;
+
+  const stripWrapProps = {
+    ref: wrapRef,
+    className: `pb-strip-wrap ${tool}${mode === "wide" ? " hidden-surface" : mode === "compact" ? " in-dock" : ""}`,
+    // wide: the transparent pointer surface sits exactly over the strip lying on the 3D table
+    style: mode === "wide" ? anchorStyle(anchors, "strip", { pad: 2 }) : undefined,
+    role: "img" as const,
+    "aria-label":
+      "Photo strip. Drag on the white paper with the brush, or place and drag stickers.",
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: endDrag,
+    onPointerCancel: endDrag,
+    onLostPointerCapture: () => {
+      dragRef.current = null;
+    },
+  };
+
+  /* ---- control builders ---- */
+  const panButton = (i: number, variant: "hit" | "pad") => {
+    const p = PALETTE[i];
+    const active = tool === "brush" && colorIdx === i;
+    if (variant === "hit") {
+      return (
+        <button
+          key={p.name}
+          type="button"
+          className={`pb-pan-hit${active ? " active" : ""}`}
+          style={{ ...anchorStyle(anchors, `pan${i}`, { pad: 2 }), "--pan": p.value } as CSSProperties}
+          aria-label={`${p.name} brush`}
+          aria-pressed={active}
+          title={`${p.name} brush`}
+          onClick={() => chooseColor(i)}
+        />
+      );
+    }
+    return (
+      <button
+        key={p.name}
+        type="button"
+        className={`pb-pan${active ? " active" : ""}`}
+        style={{ "--pan": p.value } as CSSProperties}
+        aria-label={`${p.name} brush`}
+        aria-pressed={active}
+        title={`${p.name} brush`}
+        onClick={() => chooseColor(i)}
+      />
+    );
+  };
+
+  const stickerButton = (i: number, variant: "hit" | "pad") => {
+    const s = STICKERS[i];
+    const active = tool === "sticker" && stickerIdx === i;
+    if (variant === "hit") {
+      return (
+        <button
+          key={s.kind}
+          type="button"
+          className={`pb-sticker-hit${active ? " active" : ""}`}
+          style={anchorStyle(anchors, `sticker${i}`, { pad: 2 })}
+          aria-label={`${s.name} sticker`}
+          aria-pressed={active}
+          title={`${s.name} sticker`}
+          onClick={() => chooseSticker(i)}
+        >
+          <StickerIcon kind={s.kind} />
+        </button>
+      );
+    }
+    return (
+      <button
+        key={s.kind}
+        type="button"
+        className={`pb-sticker-btn${active ? " active" : ""}`}
+        aria-label={`${s.name} sticker`}
+        aria-pressed={active}
+        title={`${s.name} sticker`}
+        onClick={() => chooseSticker(i)}
+      >
+        <StickerIcon kind={s.kind} />
+      </button>
+    );
+  };
+
+  /* ---- anchored (wide) layout helpers ---- */
+  const matA = anchors.mat;
+  const plaqueA = anchors.plaque;
+  // the live hint sits on the dark teal wall between the title plaque and the tabletop (under the
+  // mat it would collide with the 3D "YOUR STRIP" tag and the action bar)
+  const hintW = matA ? Math.round(Math.min(matA.w + 320, 520)) : 0;
+  const hintStyle: CSSProperties | undefined =
+    matA && plaqueA
+      ? {
+          left: `${Math.round(matA.x + matA.w / 2 - hintW / 2)}px`,
+          top: `${Math.round(plaqueA.y + plaqueA.h + 6)}px`,
+          width: `${hintW}px`,
+        }
+      : undefined;
+
+  const actionsNode = (
+    <>
+      <button type="button" className="pb-btn-ghost" onClick={reset} disabled={!hasMarks}>
+        <RotateCcw size={15} strokeWidth={2.6} aria-hidden="true" />
+        RESET
+      </button>
+      <button type="button" className="pb-btn-red" onClick={done}>
+        <Sparkles size={17} strokeWidth={2.6} aria-hidden="true" />
+        DONE &amp; SHARE
+      </button>
+    </>
+  );
 
   return (
-    <div className="pb-scene pb-table-scene">
-      <div className="pb-table-head">
-        <div className="pb-brass">
-          <div className="pb-enamel">
-            <h2 className="pb-table-title">
-              <ScrollFlourish />
-              <span>CUSTOMIZE YOUR PHOTO STRIP</span>
-              <ScrollFlourish flip />
-            </h2>
+    <div className={`pb-customize pb-customize-${mode}`}>
+      {/* the 3D plaque above the table carries the engraved title in the anchored layouts */}
+      {mode !== "fallback" && <h2 className="sr-only">Customize your photo strip</h2>}
+
+      {mode === "fallback" && (
+        <div className="pb-table-head">
+          <div className="pb-brass">
+            <div className="pb-enamel">
+              <h2 className="pb-table-title">
+                <ScrollFlourish />
+                <span>CUSTOMIZE YOUR PHOTO STRIP</span>
+                <ScrollFlourish flip />
+              </h2>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
-      <div className="pb-table">
-        <div className="pb-table-grid">
-          {/* COLOR PALETTE + 3D PAINTBRUSH */}
-          <div className="pb-tray palette">
-            <span className="pb-tray-name">COLOR PALETTE</span>
-            <div className="pb-pans" role="group" aria-label="Paint colors">
-              {PALETTE.map((p, i) => {
-                const active = tool === "brush" && colorIdx === i;
-                return (
-                  <button
-                    key={p.name}
-                    type="button"
-                    className={`pb-pan${active ? " active" : ""}`}
-                    style={{ "--pan": p.value } as CSSProperties}
-                    aria-label={`${p.name} brush`}
-                    aria-pressed={active}
-                    title={`${p.name} brush`}
-                    onClick={() => chooseColor(i)}
-                  />
-                );
-              })}
-            </div>
-            <span className="pb-tag">3D PAINTBRUSH</span>
+      {mode === "wide" && (
+        <>
+          {PALETTE.map((_, i) => panButton(i, "hit"))}
+          {STICKERS.map((_, i) => stickerButton(i, "hit"))}
+          {hintStyle && (
+            <p className="pb-mat-hint pb-mat-hint-anchored" style={hintStyle}>
+              {hint}
+            </p>
+          )}
+          <div className="pb-actions-anchored" style={anchorStyle(anchors, "actions")}>
+            {actionsNode}
           </div>
-
-          {/* the strip on its burlap mat */}
-          <div className="pb-mat">
-            <div
-              ref={wrapRef}
-              className={`pb-strip-wrap ${tool}`}
-              role="img"
-              aria-label="Photo strip on the mat. Drag on the white paper with the brush, or place and drag stickers."
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={endDrag}
-              onPointerCancel={endDrag}
-              onLostPointerCapture={() => {
-                dragRef.current = null;
-              }}
-            >
-              <canvas ref={canvasRef} aria-hidden="true" />
-            </div>
-            <div className="pb-strip-tools">
-              <span className="pb-mat-hint">{hint}</span>
-            </div>
+          <div {...stripWrapProps}>
+            <canvas ref={canvasRef} aria-hidden="true" />
           </div>
+        </>
+      )}
 
-          {/* 3D STICKERS */}
-          <div className="pb-tray stickers">
-            <span className="pb-tray-name">3D STICKERS</span>
-            <div className="pb-sticker-grid" role="group" aria-label="Stickers">
-              {STICKERS.map((s, i) => {
-                const active = tool === "sticker" && stickerIdx === i;
-                return (
-                  <button
-                    key={s.kind}
-                    type="button"
-                    className={`pb-sticker-btn${active ? " active" : ""}`}
-                    aria-label={`${s.name} sticker`}
-                    aria-pressed={active}
-                    title={`${s.name} sticker`}
-                    onClick={() => chooseSticker(i)}
-                  >
-                    <StickerIcon kind={s.kind} />
-                  </button>
-                );
-              })}
+      {mode === "compact" && (
+        <div className="pb-custom-dock">
+          <div {...stripWrapProps}>
+            <canvas ref={canvasRef} aria-hidden="true" />
+          </div>
+          <div className="pb-custom-dock-controls">
+            <div className="pb-dock-row">
+              <span className="pb-dock-label">COLOR PALETTE</span>
+              <div className="pb-pans pb-pans-dock" role="group" aria-label="Paint colors">
+                {PALETTE.map((_, i) => panButton(i, "pad"))}
+              </div>
             </div>
-            <span className="pb-tag">PLACE &amp; DRAG</span>
+            <div className="pb-dock-row">
+              <span className="pb-dock-label">3D STICKERS</span>
+              <div className="pb-sticker-grid pb-sticker-grid-dock" role="group" aria-label="Stickers">
+                {STICKERS.map((_, i) => stickerButton(i, "pad"))}
+              </div>
+            </div>
+            <p className="pb-mat-hint">{hint}</p>
+            <div className="pb-dock-actions">{actionsNode}</div>
           </div>
         </div>
-      </div>
+      )}
 
-      <div className="pb-table-lip" aria-hidden="true" />
+      {mode === "fallback" && (
+        <div className="pb-fallback-shell pb-customize-fallback">
+          <div className="pb-table">
+            <div className="pb-table-grid">
+              <div className="pb-tray palette">
+                <span className="pb-tray-name">COLOR PALETTE</span>
+                <div className="pb-pans" role="group" aria-label="Paint colors">
+                  {PALETTE.map((_, i) => panButton(i, "pad"))}
+                </div>
+                <span className="pb-tag">3D PAINTBRUSH</span>
+              </div>
 
-      <div className="pb-table-actions">
-        <button type="button" className="pb-btn-ghost" onClick={reset} disabled={!hasMarks}>
-          <RotateCcw size={15} strokeWidth={2.6} aria-hidden="true" />
-          RESET
-        </button>
-        <button type="button" className="pb-btn-red" onClick={done}>
-          <Sparkles size={17} strokeWidth={2.6} aria-hidden="true" />
-          DONE &amp; SHARE
-        </button>
-      </div>
+              <div className="pb-mat">
+                <div {...stripWrapProps}>
+                  <canvas ref={canvasRef} aria-hidden="true" />
+                </div>
+                <p className="pb-mat-hint">{hint}</p>
+              </div>
+
+              <div className="pb-tray stickers">
+                <span className="pb-tray-name">3D STICKERS</span>
+                <div className="pb-sticker-grid" role="group" aria-label="Stickers">
+                  {STICKERS.map((_, i) => stickerButton(i, "pad"))}
+                </div>
+                <span className="pb-tag">PLACE &amp; DRAG</span>
+              </div>
+            </div>
+            <div className="pb-table-actions">{actionsNode}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

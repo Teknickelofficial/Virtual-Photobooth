@@ -13,6 +13,12 @@ import {
   urlToB64,
 } from "./strip";
 import { SoundToggle } from "./ui";
+import {
+  StageProvider,
+  useStageEngine,
+  type StageContextValue,
+} from "../three/Stage";
+import type { Anchors, BoothMode, StageScene } from "../three/engine";
 
 const SCENES = ["lobby", "booth", "dispense", "customize", "ready"] as const;
 type SceneName = (typeof SCENES)[number];
@@ -26,6 +32,74 @@ const TITLES: Record<SceneName, string> = {
   customize: "Customize your strip · Virtual Photobooth",
   ready: "Your photo strip is ready · Virtual Photobooth",
 };
+
+const CUSTOMIZE_ANCHORS = [
+  "strip",
+  "mat",
+  "plaque",
+  "actions",
+  "palette",
+  "stickers",
+  "pan0",
+  "pan1",
+  "pan2",
+  "pan3",
+  "pan4",
+  "pan5",
+  "sticker0",
+  "sticker1",
+  "sticker2",
+  "sticker3",
+  "sticker4",
+  "sticker5",
+];
+
+/**
+ * Pick only the anchors that belong to the scene (and booth mode) currently on screen.
+ *
+ * The 3D engine publishes a fresh anchor set each time its set changes; keeping only the ones we
+ * expect means an overlay never momentarily anchors itself to last scene's rectangles. The set is
+ * empty until the engine has actually switched (and `pending` tells overlays to wait, not to fall
+ * back to HTML).
+ */
+function anchorsFor(scene: SceneName, boothMode: BoothMode, raw: Anchors): Anchors {
+  let names: string[];
+  let need: string;
+  switch (scene) {
+    case "lobby":
+      names = ["kiosk"];
+      need = "kiosk";
+      break;
+    case "booth":
+      if (boothMode === "interior") {
+        names = ["screen0", "screen1", "smallPlaque", "button", "feedNote"];
+        need = "button";
+      } else {
+        names = ["plaque"];
+        need = "plaque";
+      }
+      break;
+    case "dispense":
+      names = ["slot", "stripHit"];
+      need = "stripHit";
+      break;
+    case "customize":
+      names = CUSTOMIZE_ANCHORS;
+      need = "actions";
+      break;
+    case "ready":
+      names = ["plaque", "strip", "heading", "share", "download", "note"];
+      need = "heading";
+      break;
+  }
+  if (!raw[need]) return {};
+  const out: Anchors = {};
+  for (const name of names) {
+    const a = raw[name];
+    if (a) out[name] = a;
+  }
+  return out;
+}
 
 /** Read the scene (and optional shared image) from the URL hash. */
 function parseHash(): Route {
@@ -44,9 +118,14 @@ function parseHash(): Route {
 }
 
 /**
- * The Virtual Photobooth: five scenes (lobby → booth → dispenser → customize → ready) joined by
- * game-like transitions. Which scene is open lives in the URL hash so back/forward work and a
- * finished strip can be shared as a #/ready?img=… link.
+ * The Virtual Photobooth: five scenes (lobby → booth → dispenser → customize → ready) played on
+ * one persistent Three.js stage. The 3D engine draws every set (street kiosk, booth interior,
+ * dispenser, customising table, finished-strip plaque); these components add the accessible HTML
+ * controls, positioned over their 3D counterparts through projected anchors. When WebGL is
+ * unavailable every scene falls back to a plain HTML layout.
+ *
+ * Which scene is open lives in the URL hash so back/forward work, and a finished strip can be
+ * shared as a #/ready?img=… link.
  */
 export function Photobooth() {
   const [route, setRoute] = useState<Route>(() => parseHash());
@@ -57,7 +136,9 @@ export function Photobooth() {
   const [gallery, setGallery] = useState<string[]>(() => loadGallery());
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
   const [muted, setMutedState] = useState(() => sfx.isMuted());
+  const [boothMode, setBoothMode] = useState<BoothMode>("invite");
   const routeRef = useRef(route);
+  const stageRef = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion() ?? false;
 
   const notify = useCallback((message: string) => {
@@ -147,6 +228,42 @@ export function Photobooth() {
     if (visible) document.title = TITLES[visible];
   }, [visible]);
 
+  /* the booth always re-enters through its invite plaque */
+  useEffect(() => {
+    if (visible !== "booth") setBoothMode("invite");
+  }, [visible]);
+
+  /* ---- the persistent 3D stage ---- */
+  const engineScene: StageScene = visible ?? "lobby";
+  const stage = useStageEngine({
+    containerRef: stageRef,
+    scene: engineScene,
+    boothMode,
+    reducedMotion: reduced,
+  });
+
+  const sceneAnchors = useMemo(
+    () => (stage.failed ? {} : anchorsFor(visible ?? "lobby", boothMode, stage.anchors)),
+    [visible, boothMode, stage.anchors, stage.failed],
+  );
+  // alive 3D stage whose set for this scene hasn't published its anchors yet
+  const pending = !stage.failed && Object.keys(sceneAnchors).length === 0;
+  const stageValue: StageContextValue = useMemo(
+    () => ({ ...stage, anchors: sceneAnchors, pending }),
+    [stage, sceneAnchors, pending],
+  );
+
+  /* only mention the loading state when the 3D stage takes noticeably long (cold start) */
+  const [slowStart, setSlowStart] = useState(false);
+  useEffect(() => {
+    if (!pending) {
+      setSlowStart(false);
+      return;
+    }
+    const t = window.setTimeout(() => setSlowStart(true), 900);
+    return () => window.clearTimeout(t);
+  }, [pending]);
+
   /* ---- flow callbacks ---- */
   const handleStrip = useCallback(
     (strip: HTMLCanvasElement) => {
@@ -205,20 +322,17 @@ export function Photobooth() {
         : {
             enter: (d: number) => ({
               opacity: 0,
-              scale: d >= 0 ? 1.055 : 0.945,
-              filter: "blur(7px)",
+              scale: d >= 0 ? 1.035 : 0.965,
             }),
             center: {
               opacity: 1,
               scale: 1,
-              filter: "blur(0px)",
-              transition: { duration: 0.46, ease: [0.22, 1, 0.36, 1] },
+              transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] },
             },
             exit: (d: number) => ({
               opacity: 0,
-              scale: d >= 0 ? 0.945 : 1.055,
-              filter: "blur(7px)",
-              transition: { duration: 0.3, ease: [0.4, 0, 0.7, 0.2] },
+              scale: d >= 0 ? 0.97 : 1.03,
+              transition: { duration: 0.24, ease: [0.4, 0, 0.7, 0.2] },
             }),
           },
     [reduced],
@@ -226,35 +340,67 @@ export function Photobooth() {
 
   return (
     <div className="pb-root relative h-dvh w-full overflow-hidden">
-      <AnimatePresence custom={dir} initial={false}>
-        {visible && (
-          <motion.div
-            key={visible}
-            className="absolute inset-0"
-            custom={dir}
-            variants={variants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-          >
-            {visible === "lobby" && <Lobby onEnter={() => go("booth")} />}
-            {visible === "booth" && <Booth onComplete={handleStrip} notify={notify} />}
-            {visible === "dispense" && base && <Dispense base={base} onTake={handleTake} />}
-            {visible === "customize" && base && <Customize base={base} onDone={handleDone} />}
-            {visible === "ready" && (
-              <Ready
-                local={local}
-                sharedDataUrl={route.sharedImg}
-                gallery={gallery}
-                saved={saved}
-                notify={notify}
-                onStartOver={handleStartOver}
-                onRetake={handleRetake}
-              />
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* persistent WebGL stage: every 3D set is rendered here, behind the HTML overlays */}
+      <div
+        ref={stageRef}
+        className={`pb-stage${stage.failed ? " failed" : ""}`}
+        data-scene={engineScene}
+        data-booth-mode={boothMode}
+        data-quality={stage.quality ?? ""}
+        aria-hidden="true"
+      />
+      <div className="pb-stage-shade" aria-hidden="true" />
+
+      <StageProvider value={stageValue}>
+        <AnimatePresence custom={dir} initial={false}>
+          {visible && (
+            <motion.div
+              key={visible}
+              className="pb-overlay"
+              custom={dir}
+              variants={variants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+            >
+              {visible === "lobby" && <Lobby onEnter={() => go("booth")} />}
+              {visible === "booth" && (
+                <Booth
+                  onComplete={handleStrip}
+                  notify={notify}
+                  boothMode={boothMode}
+                  setBoothMode={setBoothMode}
+                />
+              )}
+              {visible === "dispense" && base && <Dispense base={base} onTake={handleTake} />}
+              {visible === "customize" && base && <Customize base={base} onDone={handleDone} />}
+              {visible === "ready" && (
+                <Ready
+                  local={local}
+                  sharedDataUrl={route.sharedImg}
+                  gallery={gallery}
+                  saved={saved}
+                  notify={notify}
+                  onStartOver={handleStartOver}
+                  onRetake={handleRetake}
+                />
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </StageProvider>
+
+      {pending && slowStart && !stage.failed && (
+        <div className="pb-stage-loading" role="status">
+          Setting up the booth…
+        </div>
+      )}
+
+      {stage.failed && (
+        <div className="pb-stage-note" role="status">
+          {stage.failureMessage}
+        </div>
+      )}
 
       <SoundToggle muted={muted} onToggle={toggleMute} />
 

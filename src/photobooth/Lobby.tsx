@@ -1,41 +1,116 @@
-import { useEffect, useRef, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useReducedMotion } from "motion/react";
 import { sfx } from "./sound";
+import { useStage, useStageFallback } from "../three/Stage";
 
 /**
- * Scene 1 — the photobooth on the street. Click it: the red curtain slides open on its brass rail,
- * a couple of footsteps sound, and the camera walks through the doorway into the booth.
+ * Scene 1 — the photobooth on the street (rendered by the 3D stage). The whole kiosk is one big
+ * hotspot: clicking it walks the camera through the curtain and into the booth.
+ *
+ * When the stage has no anchors (3D unavailable, or still warming up) a plain brass plaque with a
+ * "Step inside" button takes its place, so the lobby is always usable.
  */
 export function Lobby({ onEnter }: { onEnter: () => void }) {
-  const [opening, setOpening] = useState(false);
+  const { engine, anchors, failed } = useStage();
+  const fallback = useStageFallback(!!anchors.kiosk);
   const reduced = useReducedMotion() ?? false;
+  const [opening, setOpening] = useState(false);
   const timers = useRef<number[]>([]);
-  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), []);
+  const openingRef = useRef(false);
+
+  useEffect(
+    () => () => {
+      timers.current.forEach((t) => window.clearTimeout(t));
+      timers.current = [];
+    },
+    [],
+  );
 
   const enter = () => {
-    if (opening) return;
+    if (openingRef.current) return;
+    openingRef.current = true;
     sfx.unlock();
     sfx.click();
     sfx.curtain();
     setOpening(true);
-    const enterAt = reduced ? 180 : 1280;
+    const dur = reduced ? 160 : 1250;
     if (!reduced) {
-      [340, 740].forEach((t) => timers.current.push(window.setTimeout(() => sfx.step(), t)));
+      [360, 780].forEach((t) => timers.current.push(window.setTimeout(() => sfx.step(), t)));
     }
-    timers.current.push(window.setTimeout(onEnter, enterAt));
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      onEnter();
+    };
+    if (engine && !failed) {
+      engine.playLobbyEnter(dur, finish);
+      // safety net in case the engine is disposed or loses its context mid-walk
+      timers.current.push(window.setTimeout(finish, dur + 900));
+    } else {
+      timers.current.push(window.setTimeout(finish, reduced ? 120 : 320));
+    }
   };
 
+  const kiosk = anchors.kiosk;
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const sideCallout = vw >= 960;
+
+  let calloutStyle: CSSProperties | undefined;
+  if (kiosk) {
+    calloutStyle = sideCallout
+      ? {
+          left: `${Math.max(16, Math.round(kiosk.x - 268))}px`,
+          top: `${Math.round(kiosk.y + kiosk.h * 0.24)}px`,
+          width: "236px",
+        }
+      : {
+          left: "12px",
+          top: `${Math.max(8, Math.round(kiosk.y - 72))}px`,
+          width: "calc(100vw - 24px)",
+        };
+  }
+
   return (
-    <div className="pb-scene pb-street">
-      <motion.div
-        className="flex w-full flex-1 flex-col items-center justify-center px-4 pb-10 pt-4"
-        animate={{ opacity: opening ? 0 : 1 }}
-        transition={opening ? { delay: reduced ? 0.06 : 0.92, duration: 0.32 } : { duration: 0.3 }}
-      >
-        <div className="relative flex w-full max-w-[1020px] flex-col items-center justify-center md:block md:h-[min(80dvh,700px)]">
-          <div className="pb-enter-callout">
-            Click the photobooth to enter
-            <svg className="pb-enter-arrow" viewBox="0 0 150 60" fill="none" aria-hidden="true">
+    <div className={`pb-lobby${opening ? " leaving" : ""}`}>
+      {kiosk && (
+        <>
+          <button
+            type="button"
+            className={`pb-kiosk-hit${opening ? " opening" : ""}`}
+            style={{
+              left: `${Math.round(kiosk.x - 4)}px`,
+              top: `${Math.round(kiosk.y - 4)}px`,
+              width: `${Math.round(kiosk.w + 8)}px`,
+              height: `${Math.round(kiosk.h + 8)}px`,
+            }}
+            onClick={enter}
+            disabled={opening}
+            aria-label="Click the photobooth to enter"
+          >
+            <span className="pb-kiosk-hint">STEP INSIDE</span>
+          </button>
+
+          <div
+            className={`pb-lobby-callout ${sideCallout ? "side" : "top"}`}
+            style={calloutStyle}
+            aria-hidden="true"
+          >
+            <span>Click the photobooth to enter</span>
+          </div>
+
+          {sideCallout && kiosk.x + kiosk.w + 170 < vw && (
+            <svg
+              className="pb-enter-arrow"
+              style={{
+                left: `${Math.round(kiosk.x + kiosk.w + 26)}px`,
+                top: `${Math.round(kiosk.y + kiosk.h * 0.26)}px`,
+                width: `${Math.round(Math.max(96, Math.min(170, vw - (kiosk.x + kiosk.w) - 70)))}px`,
+              }}
+              viewBox="0 0 150 60"
+              fill="none"
+              aria-hidden="true"
+            >
               <path
                 d="M146 20 C 114 6, 76 12, 34 32"
                 stroke="currentColor"
@@ -50,83 +125,27 @@ export function Lobby({ onEnter }: { onEnter: () => void }) {
                 strokeLinejoin="round"
               />
             </svg>
+          )}
+        </>
+      )}
+
+      {!kiosk && fallback && (
+        <div className="pb-lobby-fallback">
+          <div className="pb-brass">
+            <div className="pb-enamel pb-lobby-card">
+              <div className="pb-lobby-kicker">A PHOTOBOOTH FOR TWO</div>
+              <h1 className="pb-plaque-title pb-lobby-title">VIRTUAL PHOTOBOOTH</h1>
+              <p className="pb-invite-note">
+                Step in, take four photos together and decorate your strip. Works solo or paired
+                with a partner&apos;s booth.
+              </p>
+              <button type="button" className="pb-btn-red pb-lobby-go" onClick={enter} disabled={opening}>
+                {opening ? "WELCOME IN…" : "STEP INSIDE"}
+              </button>
+            </div>
           </div>
-
-          <motion.button
-            type="button"
-            className="pb-kiosk-btn md:mx-auto"
-            onClick={enter}
-            aria-label="Click the photobooth to enter"
-            whileHover={opening ? undefined : { scale: 1.028 }}
-            whileTap={opening ? undefined : { scale: 0.985 }}
-            transition={{ type: "spring", stiffness: 320, damping: 22 }}
-          >
-            <motion.div
-              className="pb-kiosk"
-              style={{ transformOrigin: "64% 54%" }}
-              animate={
-                opening
-                  ? reduced
-                    ? { scale: 1.06 }
-                    : { scale: 2.15, y: "-7%" }
-                  : { scale: 1, y: "0%" }
-              }
-              transition={{ duration: reduced ? 0.14 : 1.12, ease: [0.5, 0, 0.2, 1] }}
-            >
-              {/* hanging sign */}
-              <div className="pb-sign">
-                <div className="pb-sign-arms" aria-hidden="true" />
-                <div className="pb-brass" style={{ padding: "1.5cqw", borderRadius: "2.2cqw" }}>
-                  <div
-                    className="pb-enamel pb-sign-text"
-                    style={{ padding: "1.9cqw 2cqw 1.5cqw", borderRadius: "1cqw" }}
-                  >
-                    <span className="font-plaque block">VIRTUAL</span>
-                    <span className="font-plaque block">PHOTOBOOTH</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* kiosk body */}
-              <div className="pb-kiosk-body">
-                <div className="pb-door-sign">Have an awesome time!</div>
-                <div className="pb-door-plate" aria-hidden="true" />
-
-                {/* the doorway with the curtain */}
-                <div className="pb-kiosk-door pb-door">
-                  <div className="pb-door-backwall" aria-hidden="true" />
-                  <div className="pb-door-lamp" aria-hidden="true" />
-                  <motion.div
-                    className="pb-door-glow"
-                    animate={{ opacity: opening ? 0.95 : 0.3 }}
-                    transition={{ duration: 0.8 }}
-                    aria-hidden="true"
-                  />
-                  <motion.div
-                    className="pb-curtain left"
-                    initial={false}
-                    animate={opening ? { x: "-14%", scaleX: 0.36 } : { x: "0%", scaleX: 1 }}
-                    transition={{ duration: reduced ? 0.15 : 0.95, ease: [0.3, 0.08, 0.2, 1] }}
-                  />
-                  <motion.div
-                    className="pb-curtain right"
-                    initial={false}
-                    animate={opening ? { x: "14%", scaleX: 0.36 } : { x: "0%", scaleX: 1 }}
-                    transition={{ duration: reduced ? 0.15 : 0.95, ease: [0.3, 0.08, 0.2, 1] }}
-                  />
-                </div>
-              </div>
-
-              <div className="pb-kiosk-plaque font-plaque" aria-hidden="true">
-                {opening ? "WELCOME IN" : "STEP RIGHT IN"}
-              </div>
-              <div className="pb-kiosk-base" aria-hidden="true" />
-            </motion.div>
-          </motion.button>
         </div>
-
-        <div className="pb-floor-fade mt-2 w-full max-w-[1020px]" aria-hidden="true" />
-      </motion.div>
+      )}
     </div>
   );
 }

@@ -586,6 +586,35 @@ export function renderFinishedStrip(
   return c;
 }
 
+/**
+ * Decode a strip image (JPEG data URL: a partner's result, a shared link or a saved gallery
+ * thumbnail) back into a full-size 1200 × 2542 canvas.
+ */
+export function loadStripImage(dataUrl: string): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = STRIP_W;
+      c.height = STRIP_H;
+      const ctx = c.getContext("2d");
+      if (!ctx) {
+        reject(new Error("Canvas 2D is unavailable"));
+        return;
+      }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.fillStyle = "#f6f2e9";
+      ctx.fillRect(0, 0, STRIP_W, STRIP_H);
+      ctx.drawImage(img, 0, 0, STRIP_W, STRIP_H);
+      resolve(c);
+    };
+    img.onerror = () => reject(new Error("Could not decode the strip image"));
+    img.src = dataUrl;
+  });
+}
+
 /** A JPEG data URL of the strip, scaled down to `maxW` so it is small enough to share or keep. */
 export function stripToJpegDataUrl(canvas: HTMLCanvasElement, maxW = 720, quality = 0.82): string {
   const scale = Math.min(1, maxW / canvas.width);
@@ -617,7 +646,7 @@ export function urlToB64(s: string) {
  * Small helpers shared by the scenes
  * ---------------------------------------------------------------------------------------------- */
 
-export const randomBoothCode = () => `BOOTH-${String(1000 + Math.floor(Math.random() * 9000))}`;
+export { randomBoothCode, formatBoothCode, normalizeBoothCode } from "./protocol";
 
 export async function copyText(text: string): Promise<boolean> {
   try {
