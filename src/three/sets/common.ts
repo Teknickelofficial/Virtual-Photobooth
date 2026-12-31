@@ -28,6 +28,10 @@ export type StageSet = {
   setPrintProgress?: (progress: number, time: number) => void;
   pressButton?: () => void;
   setActiveTool?: (tool: "brush" | "sticker") => void;
+  /** booth interior: rearrange the live screens for 1-4 feeds */
+  setFeedLayout?: (count: number) => void;
+  /** ready plaque: in compact mode (controls in a dock below) centre the strip and hide the empty right column */
+  setCompact?: (compact: boolean) => void;
   reset?: () => void;
 };
 
@@ -402,23 +406,23 @@ export function buildPlaque(
 export function makeBlankStripCanvas() {
   const c = document.createElement("canvas");
   c.width = 300;
-  c.height = 636;
+  c.height = 900;
   const ctx = c.getContext("2d");
   if (ctx) {
-    const g = ctx.createLinearGradient(0, 0, 0, 636);
+    const g = ctx.createLinearGradient(0, 0, 0, 900);
     g.addColorStop(0, "#fbf8f0");
     g.addColorStop(1, "#efe8da");
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 300, 636);
+    ctx.fillRect(0, 0, 300, 900);
     ctx.strokeStyle = "rgba(50,40,30,0.28)";
     ctx.lineWidth = 2;
-    ctx.strokeRect(14, 14, 272, 608);
+    ctx.strokeRect(14, 14, 272, 872);
     ctx.fillStyle = "rgba(50,40,30,0.45)";
-    ctx.font = "700 22px Plaque, Georgia, serif";
+    ctx.font = "700 24px Plaque, Georgia, serif";
     ctx.textAlign = "center";
-    ctx.fillText("YOUR STRIP", 150, 310);
-    ctx.font = "600 12px Label, Arial, sans-serif";
-    ctx.fillText("APPEARS HERE", 150, 336);
+    ctx.fillText("YOUR STRIP", 150, 440);
+    ctx.font = "600 13px Label, Arial, sans-serif";
+    ctx.fillText("APPEARS HERE", 150, 470);
   }
   return c;
 }

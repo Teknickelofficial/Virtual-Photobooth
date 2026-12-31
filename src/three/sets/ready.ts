@@ -15,6 +15,38 @@ import { curtainGeometry, rod, roundedBox } from "../geometry";
 const PLAQUE_W = 3.62;
 const PLAQUE_H = 2.86;
 const BORDER = 0.2;
+const ENAMEL_INSET = 0.165;
+const ENAMEL_W = PLAQUE_W - ENAMEL_INSET * 2;
+const ENAMEL_H = PLAQUE_H - ENAMEL_INSET * 2;
+const CAM_W = 4.62;
+const CAM_H = 3.72;
+const FOV = 32;
+const CAM_PAD = 0.035;
+/** heading anchor height (world units) used to size the HTML title on the plaque */
+const HEADING_H = 1.02 - 0.56;
+
+/**
+ * Projected sizes of the ready plaque's anchors for the regular (wide) framing at a viewport.
+ * The Ready UI uses these — not the live anchors — to choose between the wide layout and the
+ * compact dock, so switching the camera for compact mode can never feed back into the choice.
+ */
+export function readyWideMetrics(vw: number, vh: number) {
+  const aspect = vw / Math.max(1, vh);
+  const t = Math.tan((FOV * Math.PI) / 360);
+  const fill = 1 - CAM_PAD;
+  const dist = Math.max(CAM_H / 2 / t / fill, CAM_W / 2 / (t * aspect) / fill);
+  const visW = 2 * dist * t * aspect;
+  const near = dist / Math.max(0.5, dist - 0.14); // anchors are projected on the plaque's front
+  const px = (world: number) => (world / visW) * vw * near;
+  const plaqueW = px(ENAMEL_W);
+  const plaqueH = px(ENAMEL_H);
+  return {
+    plaqueW,
+    headingH: px(HEADING_H),
+    rightSpace: vw / 2 - plaqueW / 2 - 20,
+    shelfRoom: vh - (vh / 2 + plaqueH / 2 + 12) - 62,
+  };
+}
 
 function makeDividerTexture() {
   const c = document.createElement("canvas");
@@ -110,7 +142,7 @@ export function buildReady(ctx: SetContext): StageSet {
     frameRadius: 0.22,
     frameDepth: 0.24,
     enamelMat: mats.enamel,
-    enamelInset: 0.165,
+    enamelInset: ENAMEL_INSET,
     enamelDepth: 0.12,
     screws: true,
     overlays: [{ aspect: 3.29 / 2.53, footer: "VIRTUAL PHOTOBOOTH", color: "#d2ad64" }],
@@ -124,10 +156,10 @@ export function buildReady(ctx: SetContext): StageSet {
   const innerX0 = -INNER_W / 2;
   const innerY0 = -INNER_H / 2;
 
-  /* ---- strip on the left of the plaque ------------------------------------------------------- */
-  const STRIP_W = 0.84;
-  const STRIP_H = STRIP_W * (2542 / 1200);
-  const stripCx = innerX0 + 0.68;
+  /* ---- strip on the left of the plaque (narrower 1:3 shared canvas) --------------------------- */
+  const STRIP_W = 0.66;
+  const STRIP_H = STRIP_W * 3;
+  const stripCx = innerX0 + 0.6;
   const stripCy = 0.02;
 
   const backing = new THREE.Mesh(roundedBox(STRIP_W + 0.07, STRIP_H + 0.07, 0.03, 0.025, 3), mats.enamel);
@@ -149,15 +181,18 @@ export function buildReady(ctx: SetContext): StageSet {
 
   /* ---- right-hand column ornaments ----------------------------------------------------------- */
   const COL_CX = 0.6;
+  const rightColumn: THREE.Object3D[] = [];
   const divider = labelPlane(1.05, 0.13, makeDividerTexture(), { transparent: true });
   divider.position.set(COL_CX, 0.5, EZ + 0.012);
   group.add(divider);
+  rightColumn.push(divider);
 
   // small footer caption under the buttons
   const footOrn = labelPlane(0.9, 0.11, makeDividerTexture(), { transparent: true });
   footOrn.position.set(COL_CX, -0.93, EZ + 0.012);
   footOrn.scale.y = 0.6;
   group.add(footOrn);
+  rightColumn.push(footOrn);
 
   // thin gold rule framing the right column (subtle, like an engraved plate)
   const ruleMat = new THREE.MeshBasicMaterial({ color: new THREE.Color("#c9a55e"), transparent: true, opacity: 0.5 });
@@ -170,18 +205,50 @@ export function buildReady(ctx: SetContext): StageSet {
     const rule = new THREE.Mesh(new THREE.PlaneGeometry(w, h), ruleMat);
     rule.position.set(x, y, EZ + 0.01);
     group.add(rule);
+    rightColumn.push(rule);
   }
 
+  // Compact layout (controls move into a dock below the plaque): the strip is displayed alone in
+  // the middle of the enamel so the plaque never shows an empty right-hand column, and the camera
+  // frames the plaque in the upper part of the viewport so the HTML dock always has room below.
+  const COMPACT_SCALE = 1.12;
+  let compactMode = false;
+  const setCompact = (compact: boolean) => {
+    compactMode = compact;
+    const x = compact ? 0 : stripCx;
+    backing.position.x = x;
+    backing.scale.set(compact ? COMPACT_SCALE : 1, compact ? COMPACT_SCALE : 1, 1);
+    stripMesh.position.x = x;
+    stripMesh.scale.set(compact ? COMPACT_SCALE : 1, compact ? COMPACT_SCALE : 1, 1);
+    for (const obj of rightColumn) obj.visible = !compact;
+  };
+
   /* ---- camera -------------------------------------------------------------------------------- */
-  const camera = (aspect: number): CameraSpec =>
-    fitCamera(aspect, {
-      width: 4.62,
-      height: 3.72,
-      center: [0, 0.02, 0.1],
-      target: [0, 0.02, 0.1],
-      fov: 32,
-      pad: 0.035,
-    });
+  const camera = (aspect: number): CameraSpec => {
+    if (!compactMode) {
+      return fitCamera(aspect, {
+        width: CAM_W,
+        height: CAM_H,
+        center: [0, 0.02, 0.1],
+        target: [0, 0.02, 0.1],
+        fov: FOV,
+        pad: CAM_PAD,
+      });
+    }
+    // compact: plaque in the upper part of the frame (room for the dock below); the same fill
+    // rules as fitCamera keep it inside the viewport on both portrait phones and short windows
+    const t = Math.tan((FOV * Math.PI) / 360);
+    const visH = Math.max(PLAQUE_H / 0.5, PLAQUE_W / (0.9 * aspect));
+    const dist = visH / 2 / t;
+    const topFrac = 0.085;
+    const targetY = 0.02 + PLAQUE_H / 2 + (topFrac - 0.5) * visH;
+    const target: [number, number, number] = [0, targetY, 0.1];
+    return {
+      fov: FOV,
+      target,
+      position: [0, targetY, 0.1 + dist],
+    };
+  };
 
   // anchors are expressed in inner-enamel coordinates (origin at the enamel's lower-left corner)
   const abox = (x0: number, x1: number, y0: number, y1: number, z0 = EZ, z1 = EZ + 0.08) =>
@@ -204,6 +271,7 @@ export function buildReady(ctx: SetContext): StageSet {
       note: abox(cx + 0.0, cx + 1.2, cy - 0.86, cy - 0.56),
     },
     camera,
+    setCompact,
     setStripTexture: (tex: THREE.Texture) => {
       stripMat.map = tex;
       stripMat.color.set("#ffffff");

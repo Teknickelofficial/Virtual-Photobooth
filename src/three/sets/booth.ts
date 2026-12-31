@@ -23,12 +23,31 @@ import {
   smoothstep,
 } from "../geometry";
 
-const SCREEN_W = 1.35;
-const SCREEN_H = 0.81;
-const SCREEN_CENTERS: [number, number][] = [
-  [-0.83, 2.25],
-  [0.83, 2.25],
-];
+/** Wall-mounted camera wall: 1 full, 2–3 side by side, 4 in a 2×2 grid (16:9 panels). */
+const SCREEN_ASPECT = 16 / 9;
+/** Frame padding around each 16:9 display. */
+const FRAME_PAD = 0.09;
+const DEFAULT_SCREEN_COUNT = 2;
+
+type ScreenLayout = { w: number; h: number; x: number; y: number };
+
+function screenLayouts(count: number): ScreenLayout[] {
+  const n = Math.max(1, Math.min(4, count));
+  const at = (w: number, x: number, y: number): ScreenLayout => ({ w, h: w / SCREEN_ASPECT, x, y });
+  if (n === 1) return [at(2.46, 0, 2.58)];
+  if (n === 2) return [at(1.72, -0.985, 2.58), at(1.72, 0.985, 2.58)];
+  if (n === 3) return [at(1.1, -1.3, 2.58), at(1.1, 0, 2.58), at(1.1, 1.3, 2.58)];
+  // 2×2 grid: top row feeds 0–1, bottom row feeds 2–3
+  return [
+    at(1.13, -0.68, 2.87),
+    at(1.13, 0.68, 2.87),
+    at(1.13, -0.68, 2.005),
+    at(1.13, 0.68, 2.005),
+  ];
+}
+
+const SCREEN_Z = -2.39;
+const SCREEN_ANCHOR_DEPTH = { min: -2.44, max: -2.31 } as const;
 
 /** Dark standby card drawn into the live screen textures until video arrives. */
 function makeStandbyTexture(label: string) {
@@ -258,40 +277,49 @@ export function buildBoothInterior(ctx: SetContext): StageSet {
   roomFill.position.set(0, 3.15, 0.8);
   group.add(roomFill);
 
-  // ---- the two screens -----------------------------------------------------------------------
+  // ---- the camera wall: four screens that rearrange for 1–4 live feeds -------------------------
   const screenGroup = new THREE.Group();
   group.add(screenGroup);
-  for (let i = 0; i < 2; i++) {
-    const [cx, cy] = SCREEN_CENTERS[i];
+  type ScreenRig = {
+    group: THREE.Group;
+    frame: THREE.Mesh;
+    bezel: THREE.Mesh;
+    display: THREE.Mesh;
+    glass: THREE.Mesh;
+  };
+  const screens: ScreenRig[] = [];
+  for (let i = 0; i < 4; i++) {
     const screen = new THREE.Group();
-    screen.position.set(cx, cy, -2.39);
+    screen.position.set(0, 2.58, SCREEN_Z);
     screenGroup.add(screen);
 
-    const frame = new THREE.Mesh(frameGeometry(1.56, 1.02, 0.075, 0.075, 0.1, 0.026), mats.brass);
+    const frame = new THREE.Mesh(new THREE.BufferGeometry(), mats.brass);
     frame.castShadow = true;
     frame.receiveShadow = true;
     screen.add(frame);
 
-    const bezel = new THREE.Mesh(roundedBox(1.43, 0.89, 0.07, 0.045, 4), mats.enamel);
+    const bezel = new THREE.Mesh(new THREE.BufferGeometry(), mats.enamel);
     bezel.position.z = -0.005;
     screen.add(bezel);
 
     const standby = makeStandbyTexture(`CAMERA ${i + 1} · STANDBY`);
     const displayMat = new THREE.MeshBasicMaterial({ map: standby, toneMapped: true });
-    const display = new THREE.Mesh(new THREE.PlaneGeometry(SCREEN_W, SCREEN_H), displayMat);
+    const display = new THREE.Mesh(new THREE.PlaneGeometry(1, 9 / 16), displayMat);
     display.position.z = 0.046;
     display.userData.feedIndex = i;
     display.userData.standby = standby;
     screen.add(display);
 
     // glossy glass sheet over the LCD: picks up the room environment and lamps
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.385, 0.845), mats.glass.clone());
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(1, 9 / 16), mats.glass.clone());
     glass.position.z = 0.058;
     glass.renderOrder = 3;
     screen.add(glass);
+
+    screens.push({ group: screen, frame, bezel, display, glass });
   }
 
-  // ---- engraved pair plaque above the counter ------------------------------------------------
+  // ---- engraved plaque above the counter (clear of the screen wall) ---------------------------
   const smallPlaque = buildPlaque(ctx, 1.46, 0.3, {
     frameBorder: 0.045,
     frameRadius: 0.045,
@@ -302,8 +330,53 @@ export function buildBoothInterior(ctx: SetContext): StageSet {
     screws: false,
     overlays: [{ aspect: 1.35 / 0.2, color: "#c8aa68" }],
   });
-  smallPlaque.group.position.set(0, 1.58, -2.39);
+  smallPlaque.group.position.set(0, 1.36, SCREEN_Z);
   group.add(smallPlaque.group);
+
+  // Anchors are rebuilt whenever the feed count changes, so HTML overlays always sit exactly on
+  // the visible glass regardless of the 1 / 2–3 / 4-person layout.
+  const screenAnchorBoxes = screens.map((_, i) => {
+    const l = screenLayouts(DEFAULT_SCREEN_COUNT)[Math.min(i, 1)];
+    return box(l.x - l.w / 2, l.x + l.w / 2, l.y - l.h / 2, l.y + l.h / 2, SCREEN_ANCHOR_DEPTH.min, SCREEN_ANCHOR_DEPTH.max);
+  });
+
+  function applyScreenLayout(count: number) {
+    const visibleCount = Math.max(1, Math.min(4, count || DEFAULT_SCREEN_COUNT));
+    const layouts = screenLayouts(visibleCount);
+    for (let i = 0; i < screens.length; i++) {
+      const rig = screens[i];
+      const shown = i < visibleCount;
+      rig.group.visible = shown;
+      const l = layouts[Math.min(i, visibleCount - 1)];
+      if (!shown) {
+        // keep hidden anchors parked on a real visible screen rectangle (never off-screen)
+        const fallback = layouts[0];
+        screenAnchorBoxes[i].copy(
+          box(fallback.x - fallback.w / 2, fallback.x + fallback.w / 2, fallback.y - fallback.h / 2, fallback.y + fallback.h / 2, SCREEN_ANCHOR_DEPTH.min, SCREEN_ANCHOR_DEPTH.max),
+        );
+        continue;
+      }
+      const { w, h } = l;
+      rig.group.position.set(l.x, l.y, SCREEN_Z);
+      rig.frame.geometry.dispose();
+      rig.frame.geometry = frameGeometry(w + FRAME_PAD * 2 + 0.06, h + FRAME_PAD * 2 + 0.06, 0.075, 0.06, 0.1, 0.026);
+      rig.bezel.geometry.dispose();
+      rig.bezel.geometry = roundedBox(w + FRAME_PAD * 2 - 0.02, h + FRAME_PAD * 2 - 0.02, 0.07, 0.045, 4);
+      rig.display.geometry.dispose();
+      rig.display.geometry = new THREE.PlaneGeometry(w, h);
+      rig.glass.geometry.dispose();
+      rig.glass.geometry = new THREE.PlaneGeometry(w - 0.02, h - 0.02);
+      screenAnchorBoxes[i].copy(box(l.x - w / 2, l.x + w / 2, l.y - h / 2, l.y + h / 2, SCREEN_ANCHOR_DEPTH.min, SCREEN_ANCHOR_DEPTH.max));
+    }
+  }
+  let currentLayout = -1;
+  const setFeedLayout = (count: number) => {
+    const next = Math.max(1, Math.min(4, count || DEFAULT_SCREEN_COUNT));
+    if (next === currentLayout) return;
+    currentLayout = next;
+    applyScreenLayout(next);
+  };
+  setFeedLayout(DEFAULT_SCREEN_COUNT);
 
   // ---- vintage control counter ---------------------------------------------------------------
   const counter = new THREE.Group();
@@ -481,14 +554,17 @@ export function buildBoothInterior(ctx: SetContext): StageSet {
   return {
     group,
     anchors: {
-      screen0: box(SCREEN_CENTERS[0][0] - SCREEN_W / 2, SCREEN_CENTERS[0][0] + SCREEN_W / 2, SCREEN_CENTERS[0][1] - SCREEN_H / 2, SCREEN_CENTERS[0][1] + SCREEN_H / 2, -2.44, -2.31),
-      screen1: box(SCREEN_CENTERS[1][0] - SCREEN_W / 2, SCREEN_CENTERS[1][0] + SCREEN_W / 2, SCREEN_CENTERS[1][1] - SCREEN_H / 2, SCREEN_CENTERS[1][1] + SCREEN_H / 2, -2.44, -2.31),
-      smallPlaque: box(-0.73, 0.73, 1.43, 1.73, -2.42, -2.3),
+      screen0: screenAnchorBoxes[0],
+      screen1: screenAnchorBoxes[1],
+      screen2: screenAnchorBoxes[2],
+      screen3: screenAnchorBoxes[3],
+      smallPlaque: box(-0.73, 0.73, 1.21, 1.51, -2.42, -2.3),
       button: box(-0.27, 0.27, 1.0, 1.23, -1.72, -1.18),
       feedNote: box(-1.35, 1.35, 0.45, 0.64, -1.55, -1.25),
     },
     camera,
     update,
+    setFeedLayout,
     pressButton: () => {
       press = 0.46;
     },

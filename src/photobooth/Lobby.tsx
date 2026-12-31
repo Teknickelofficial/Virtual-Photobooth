@@ -133,11 +133,11 @@ export function Lobby({ onEnter }: { onEnter: () => void }) {
         <div className="pb-lobby-fallback">
           <div className="pb-brass">
             <div className="pb-enamel pb-lobby-card">
-              <div className="pb-lobby-kicker">A PHOTOBOOTH FOR TWO</div>
+              <div className="pb-lobby-kicker">A PHOTOBOOTH FOR ONE TO FOUR</div>
               <h1 className="pb-plaque-title pb-lobby-title">VIRTUAL PHOTOBOOTH</h1>
               <p className="pb-invite-note">
-                Step in, take four photos together and decorate your strip. Works solo or paired
-                with a partner&apos;s booth.
+                Step in, pick a strip design, live filter and date stamp, take three or four photos
+                and decorate your strip. Works solo or with up to four people on their own devices.
               </p>
               <button type="button" className="pb-btn-red pb-lobby-go" onClick={enter} disabled={opening}>
                 {opening ? "WELCOME IN…" : "STEP INSIDE"}

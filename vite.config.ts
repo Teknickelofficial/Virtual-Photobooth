@@ -99,6 +99,8 @@ export default defineConfig({
   build: {
     // no modulepreload links needed: nothing is loaded externally any more
     modulePreload: false,
+    // every photostrip template is inlined as a data URL so the single-file build stays standalone
+    assetsInlineLimit: 64 * 1024 * 1024,
     rollupOptions: {
       output: {
         // one self-contained IIFE chunk, so it can be inlined as a classic <script>

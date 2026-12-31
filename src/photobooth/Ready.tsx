@@ -3,6 +3,7 @@ import { Camera, Download, Home, Share2 } from "lucide-react";
 import { sfx } from "./sound";
 import { b64ToUrl, copyText, dataUrlPayload, loadStripImage } from "./strip";
 import { anchorStyle, useStage, useStageFallback } from "../three/Stage";
+import { readyWideMetrics } from "../three/sets/ready";
 
 export type LocalStrip = { canvas: HTMLCanvasElement; jpeg: string };
 
@@ -100,7 +101,7 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
   const note = preview
     ? "Saved on this device — tap the thumbnail again to go back."
     : sharedView
-      ? "This link came from a partner's booth."
+      ? "This strip was shared from another booth."
       : saved
         ? "Saved to your virtual gallery"
         : "Gallery storage is off in this browser, so use DOWNLOAD to keep it.";
@@ -138,7 +139,7 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
 
     // 2) otherwise copy a link that opens this strip in the Ready scene
     const ok = await copyText(link);
-    if (ok) notify("Link copied — send it to your partner!");
+    if (ok) notify("Link copied — send it to your friends!");
     else {
       sfx.error();
       notify("Couldn't copy the link. Use DOWNLOAD to save the strip instead.");
@@ -183,8 +184,21 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
   const shareA = anchors.share;
   const downloadA = anchors.download;
   const hasAnchors = !!plaque && !!anchors.strip && !!heading && !!shareA && !!downloadA;
-  const wide = hasAnchors && plaque.w >= 540 && heading.h >= 56;
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+  // decide the layout from the regular (wide) camera's framing, never from the live anchors
+  const wm = readyWideMetrics(vw, vh);
+  const sideGallery = wm.rightSpace >= 180;
+  // if the gallery can't sit beside or under the plaque, fall back to the compact dock layout
+  // (centred strip, controls + gallery in a dock below) instead of squeezing the shelf into a sliver
+  const galleryFits = gallery.length === 0 || sideGallery || wm.shelfRoom >= 190;
+  const wide = hasAnchors && wm.plaqueW >= 540 && wm.headingH >= 56 && galleryFits;
   const fallback = useStageFallback(hasAnchors);
+
+  // compact mode hides the plaque's empty right-hand column and centres the strip on the enamel
+  useEffect(() => {
+    if (engine && hasAnchors) engine.setReadyCompact(!wide);
+  }, [engine, hasAnchors, wide]);
 
   /* which picture sits in the HTML strip slot (compact + fallback layouts) */
   const stripPicture = activeCanvas ? (
@@ -256,12 +270,9 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
 
   /* ---- wide: HTML controls anchored onto the 3D plaque ---- */
   if (wide) {
-    const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
-    const rightSpace = vw - (plaque.x + plaque.w) - 20;
-    const sideGallery = rightSpace >= 180;
     let galleryStyle: CSSProperties | undefined;
     if (sideGallery) {
-      const w = Math.min(250, rightSpace - 18);
+      const w = Math.min(250, wm.rightSpace - 18);
       galleryStyle = {
         left: `${Math.round(plaque.x + plaque.w + 18)}px`,
         top: `${Math.round(plaque.y)}px`,
@@ -269,11 +280,14 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
         maxHeight: `${Math.round(plaque.h)}px`,
       };
     } else {
+      // no room beside the plaque: centre a shrink-wrapped shelf under it (never a wide empty box)
       const belowTop = Math.round(plaque.y + plaque.h + 12);
       galleryStyle = {
-        left: `${Math.round(plaque.x)}px`,
+        left: "50%",
         top: `${belowTop}px`,
-        width: `${Math.round(plaque.w)}px`,
+        transform: "translateX(-50%)",
+        width: "max-content",
+        maxWidth: `min(${Math.round(plaque.w)}px, calc(100vw - 24px))`,
         maxHeight: `calc(100dvh - ${belowTop}px - 62px)`,
       };
     }
@@ -345,7 +359,8 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
           className="pb-ready-kicker"
           style={{
             left: `${Math.round(plaque.x)}px`,
-            top: `${Math.max(8, Math.round(plaque.y - 34))}px`,
+            // the anchor is the enamel interior; the brass frame reaches ~0.079 × its height above it
+            top: `${Math.max(8, Math.round(plaque.y - plaque.h * 0.079 - 30))}px`,
             width: `${Math.round(plaque.w)}px`,
           }}
           aria-hidden="true"

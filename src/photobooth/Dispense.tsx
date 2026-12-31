@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
 import { sfx } from "./sound";
+import { getStyle } from "./styles";
+import type { SessionSettings } from "./protocol";
 import { anchorStyle, useStage, useStageFallback } from "../three/Stage";
+
+const COUNT_WORD = ["", "one", "two", "three", "four"] as const;
 
 /**
  * Scene 3 — the strip slides out of the brass dispenser slot with a stepper-motor whir.
@@ -11,8 +15,18 @@ import { anchorStyle, useStage, useStageFallback } from "../three/Stage";
  * Without 3D anchors (WebGL off or still warming up) a plain clipped copy of the strip slides
  * out in the DOM instead.
  */
-export function Dispense({ base, onTake }: { base: HTMLCanvasElement; onTake: () => void }) {
+export function Dispense({
+  base,
+  settings,
+  onTake,
+}: {
+  base: HTMLCanvasElement;
+  settings: SessionSettings;
+  onTake: () => void;
+}) {
   const { engine, anchors } = useStage();
+  const style = getStyle(settings.styleId);
+  const printedCopy = `All ${COUNT_WORD[Math.max(1, Math.min(4, style.photoCount))]} photos are printed — your ${style.name} strip is ready to decorate.`;
   const reduced = useReducedMotion() ?? false;
   const [out, setOut] = useState(false);
   const outRef = useRef(false);
@@ -89,11 +103,7 @@ export function Dispense({ base, onTake }: { base: HTMLCanvasElement; onTake: ()
         <>
           <div className={`pb-dispatch-head${tightTop ? " tight" : ""}`}>
             <h2>FRESH FROM THE DARKROOM</h2>
-            <p>
-              {out
-                ? "All four photos are printed — your strip is ready to decorate."
-                : "Hold tight, your strip is printing…"}
-            </p>
+            <p>{out ? printedCopy : `Hold tight, your ${style.name} strip is printing…`}</p>
           </div>
 
           <button
@@ -116,11 +126,7 @@ export function Dispense({ base, onTake }: { base: HTMLCanvasElement; onTake: ()
         <div className="pb-fallback-shell pb-dispense-fallback">
           <div className="pb-dispense-title">
             <h2>FRESH FROM THE DARKROOM</h2>
-            <p>
-              {out
-                ? "All four photos are printed — your strip is ready to decorate."
-                : "Hold tight, your strip is printing…"}
-            </p>
+            <p>{out ? printedCopy : `Hold tight, your ${style.name} strip is printing…`}</p>
           </div>
           <button
             type="button"

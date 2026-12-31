@@ -6,6 +6,8 @@ import { Dispense } from "./Dispense";
 import { Lobby } from "./Lobby";
 import { Ready, type LocalStrip } from "./Ready";
 import { sfx } from "./sound";
+import { DEFAULT_SETTINGS, type SessionSettings } from "./protocol";
+import { preloadStyleAssets } from "./styles";
 import {
   loadGallery,
   payloadToDataUrl,
@@ -72,7 +74,7 @@ function anchorsFor(scene: SceneName, boothMode: BoothMode, raw: Anchors): Ancho
       break;
     case "booth":
       if (boothMode === "interior") {
-        names = ["screen0", "screen1", "smallPlaque", "button", "feedNote"];
+        names = ["screen0", "screen1", "screen2", "screen3", "smallPlaque", "button", "feedNote"];
         need = "button";
       } else {
         names = ["plaque"];
@@ -137,6 +139,8 @@ export function Photobooth() {
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
   const [muted, setMutedState] = useState(() => sfx.isMuted());
   const [boothMode, setBoothMode] = useState<BoothMode>("invite");
+  /** The settings snapshot the current strip was shot with (host-authoritative, synced to guests). */
+  const [settings, setSettings] = useState<SessionSettings>(DEFAULT_SETTINGS);
   const routeRef = useRef(route);
   const stageRef = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion() ?? false;
@@ -153,6 +157,11 @@ export function Photobooth() {
     }, 3400);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  /* warm the photostrip template images before the first photo is taken */
+  useEffect(() => {
+    void preloadStyleAssets();
+  }, []);
 
   /* audio can only start after the first gesture */
   useEffect(() => {
@@ -266,7 +275,8 @@ export function Photobooth() {
 
   /* ---- flow callbacks ---- */
   const handleStrip = useCallback(
-    (strip: HTMLCanvasElement) => {
+    (strip: HTMLCanvasElement, shotSettings: SessionSettings) => {
+      setSettings({ ...shotSettings });
       setBase(strip);
       setLocal(null);
       setSaved(false);
@@ -372,8 +382,10 @@ export function Photobooth() {
                   setBoothMode={setBoothMode}
                 />
               )}
-              {visible === "dispense" && base && <Dispense base={base} onTake={handleTake} />}
-              {visible === "customize" && base && <Customize base={base} onDone={handleDone} />}
+              {visible === "dispense" && base && <Dispense base={base} settings={settings} onTake={handleTake} />}
+              {visible === "customize" && base && (
+                <Customize base={base} styleId={settings.styleId} onDone={handleDone} />
+              )}
               {visible === "ready" && (
                 <Ready
                   local={local}

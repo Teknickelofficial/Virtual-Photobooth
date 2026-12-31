@@ -3,7 +3,7 @@ import {
   addStandardLights,
   box,
   buildPlaque,
-  fitPointsCamera,
+  fitCamera,
   labelPlane,
   makeLabelTexture,
   mirrorResolution,
@@ -39,7 +39,8 @@ function flat(shape: THREE.Shape, depth: number, bevel: number, mat: THREE.Mater
 
 /**
  * Scene 4 — the customizing table: a clearcoated cream tabletop with a real planar reflection,
- * a burlap mat with the live photo strip, six paint pans, a 3D paintbrush and a brass sticker tray.
+ * an upright burlap display board holding the live 1:3 photo strip, six paint pans on the left,
+ * a brass sticker tray on the right, and the action bar across the front of the table.
  */
 export function buildCustomize(ctx: SetContext): StageSet {
   const { mats, quality } = ctx;
@@ -83,6 +84,7 @@ export function buildCustomize(ctx: SetContext): StageSet {
   group.add(curtain);
 
   /* ---- title plaque ------------------------------------------------------------------------- */
+  // the title plaque sits near the top of the cabinet, directly above the upright strip board
   const plaque = buildPlaque(ctx, 3.15, 0.98, {
     frameBorder: 0.1,
     frameRadius: 0.1,
@@ -93,7 +95,7 @@ export function buildCustomize(ctx: SetContext): StageSet {
     screws: false,
     overlays: [{ aspect: 2.9 / 0.75, color: "#d9b76b" }],
   });
-  plaque.group.position.set(0, 2.62, -1.16);
+  plaque.group.position.set(0, 3.98, -1.12);
   group.add(plaque.group);
   const titleTex = makeLabelTexture(
     2.86 / 0.7,
@@ -101,7 +103,7 @@ export function buildCustomize(ctx: SetContext): StageSet {
     { w: 1400 },
   );
   const titleLabel = labelPlane(2.78, 0.68, titleTex, { transparent: true });
-  titleLabel.position.set(0, 2.62, -1.16 + 0.092);
+  titleLabel.position.set(0, 3.98, -1.12 + 0.092);
   group.add(titleLabel);
 
   /* ---- table -------------------------------------------------------------------------------- */
@@ -140,16 +142,19 @@ export function buildCustomize(ctx: SetContext): StageSet {
   apronBand.position.set(0, 0.8, 0.42);
   group.add(apronBand);
 
-  /* ---- burlap mat + live strip -------------------------------------------------------------- */
-  const matMesh = new THREE.Mesh(roundedBox(1.26, 0.028, 1.98, 0.035, 4), tiledMaterial(mats.mat, 1.2, 1.8));
-  matMesh.position.set(0.02, TABLE_Y + 0.014, 0.36);
-  matMesh.rotation.y = -0.035;
+  /* ---- burlap display board + upright live strip (faces the camera — no tilt) ----------------- */
+  const matMesh = new THREE.Mesh(roundedBox(1.06, 2.6, 0.07, 0.045, 4), tiledMaterial(mats.mat, 1.0, 2.4));
+  matMesh.position.set(0, 2.16, -1.03);
   matMesh.receiveShadow = true;
   matMesh.castShadow = true;
   group.add(matMesh);
 
+  // Shared 1200×3600 canvas → a tall 1:3 strip standing on the table, flush with the wall board.
   const STRIP_WORLD_W = 0.72;
-  const STRIP_WORLD_H = STRIP_WORLD_W * (2542 / 1200);
+  const STRIP_WORLD_H = STRIP_WORLD_W * 3;
+  const STRIP_CX = 0;
+  const STRIP_CY = 2.16;
+  const STRIP_CZ = -0.985;
   const stripMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color("#ffffff"),
     roughness: 0.62,
@@ -159,29 +164,27 @@ export function buildCustomize(ctx: SetContext): StageSet {
     side: THREE.DoubleSide,
   });
   const strip = new THREE.Mesh(new THREE.PlaneGeometry(STRIP_WORLD_W, STRIP_WORLD_H), stripMat);
-  // plane in XY: rotate so its long axis runs along Z (away from the viewer), print facing up
-  strip.rotation.x = -Math.PI / 2; // long axis along Z, header away from the camera, print facing up
-  strip.position.set(-0.02, TABLE_Y + 0.048, 0.4);
+  strip.position.set(STRIP_CX, STRIP_CY, STRIP_CZ);
   strip.castShadow = true;
   strip.receiveShadow = true;
   group.add(strip);
 
-  // little brass page-weights at the strip corners
-  for (const [dx, dz] of [
-    [-0.41, -0.88],
-    [0.41, -0.88],
-    [-0.41, 0.88],
-    [0.41, 0.88],
+  // little brass clips holding the strip to the burlap board
+  for (const [dx, dy] of [
+    [-1, 1],
+    [1, 1],
+    [-1, -1],
+    [1, -1],
   ] as const) {
-    const weight = new THREE.Mesh(roundedBox(0.075, 0.035, 0.075, 0.024, 3), mats.brass);
-    weight.position.set(-0.02 + dx, TABLE_Y + 0.04, 0.4 + dz);
-    weight.castShadow = true;
-    group.add(weight);
+    const clip = new THREE.Mesh(roundedBox(0.1, 0.1, 0.035, 0.022, 3), mats.brass);
+    clip.position.set(STRIP_CX + dx * (STRIP_WORLD_W / 2 - 0.006), STRIP_CY + dy * (STRIP_WORLD_H / 2 - 0.006), STRIP_CZ + 0.014);
+    clip.castShadow = true;
+    group.add(clip);
   }
 
   /* ---- paint palette (left) ------------------------------------------------------------------ */
-  const PAL_X = -1.7;
-  const PAL_Z = 0.28;
+  const PAL_X = -1.55;
+  const PAL_Z = 0.32;
   const dish = new THREE.Mesh(roundedBox(1.0, 0.08, 1.3, 0.065, 5), mats.ceramic);
   dish.position.set(PAL_X, TABLE_Y + 0.04, PAL_Z);
   dish.castShadow = true;
@@ -226,62 +229,10 @@ export function buildCustomize(ctx: SetContext): StageSet {
     panAnchors[`pan${i}`] = box(px - 0.14, px + 0.14, TABLE_Y + 0.12, TABLE_Y + 0.18, pz - 0.14, pz + 0.14);
   });
 
-  /* ---- 3D paintbrush ------------------------------------------------------------------------- */
-  const brush = new THREE.Group();
-  // built along +X then laid across the table with a diagonal yaw
-  const handleMat = mats.wood;
-  const handleProfile: [number, number][] = [
-    [0.0, 0.0],
-    [0.032, 0.0],
-    [0.04, 0.08],
-    [0.036, 0.32],
-    [0.03, 0.66],
-    [0.036, 0.86],
-    [0.045, 0.98],
-    [0.0, 0.98],
-  ];
-  const handle = new THREE.Mesh(
-    new THREE.LatheGeometry(handleProfile.map(([x, y]) => new THREE.Vector2(x, y)), 28),
-    handleMat,
-  );
-  handle.rotation.z = -Math.PI / 2;
-  handle.castShadow = true;
-  brush.add(handle);
-  const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.05, 0.13, 28), mats.brass);
-  ferrule.rotation.z = Math.PI / 2;
-  ferrule.position.x = 0.98 + 0.06;
-  ferrule.castShadow = true;
-  brush.add(ferrule);
-  // bristles: tapered lathe from the ferrule, with a painted tip
-  const bristleProfile: [number, number][] = [
-    [0.0, 0.0],
-    [0.045, 0.0],
-    [0.052, 0.07],
-    [0.04, 0.19],
-    [0.012, 0.3],
-    [0.0, 0.32],
-  ];
-  const bristles = new THREE.Mesh(
-    new THREE.LatheGeometry(bristleProfile.map(([x, y]) => new THREE.Vector2(x, y)), 24),
-    mats.bristle,
-  );
-  bristles.rotation.z = -Math.PI / 2;
-  bristles.position.x = 1.16;
-  bristles.castShadow = true;
-  brush.add(bristles);
-  const tipMat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color("#3f6f69"), roughness: 0.5, clearcoat: 0.4 });
-  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 20, 14), tipMat);
-  tip.scale.set(1.7, 0.8, 0.8);
-  tip.position.x = 1.16 + 0.26;
-  tip.castShadow = true;
-  brush.add(tip);
-  brush.position.set(-1.12, TABLE_Y + 0.062, 0.86);
-  brush.rotation.y = -0.55;
-  group.add(brush);
-
   /* ---- brass sticker tray (right) ------------------------------------------------------------ */
-  const TR_X = 1.7;
-  const TR_Z = 0.26;
+  // (the floating 3D paintbrush was removed: marks are painted directly onto the upright strip)
+  const TR_X = 1.55;
+  const TR_Z = 0.3;
   const tray = new THREE.Mesh(roundedBox(1.08, 0.085, 1.38, 0.065, 5), mats.stickerTray);
   tray.position.set(TR_X, TABLE_Y + 0.043, TR_Z);
   tray.castShadow = true;
@@ -413,23 +364,23 @@ export function buildCustomize(ctx: SetContext): StageSet {
   });
 
   /* ---- engraved brass tags on the tabletop --------------------------------------------------- */
-  const tag = (text: string, x: number, z: number, w = 0.62) => {
+  // Sit just in front of each tray and outside the action-bar lane so both stay readable: at every
+  // aspect ratio the action bar is narrower than the gap between the two tags.
+  const tag = (text: string, x: number, z: number, w = 0.72, h = 0.16) => {
     const tex = makeLabelTexture(
-      w / 0.1,
-      [{ text, font: "Label", size: 0.062, y: 0.52, color: "#2c1f0c", tracking: 0.008, weight: 700 }],
+      w / h,
+      [{ text, font: "Label", size: 0.062, y: 0.52, color: "#2c1f0c", tracking: 0.01, weight: 700 }],
       { w: 768, bg: "#c9a55a", border: "#7b5a22" },
     );
-    const plane = labelPlane(w, 0.1, tex);
+    const plane = labelPlane(w, h, tex);
     plane.rotation.x = -Math.PI / 2;
     plane.rotation.z = 0.0;
     // readable from the camera (bottom of the texture toward the viewer)
     plane.position.set(x, TABLE_Y + 0.012, z);
     group.add(plane);
   };
-  tag("COLOR PALETTE", PAL_X, 1.07);
-  tag("3D PAINTBRUSH", -0.95, 1.33, 0.56);
-  tag("PHOTO STRIP", 0.05, 1.47, 0.52);
-  tag("3D STICKERS", TR_X, 1.08);
+  tag("COLOR PALETTE", PAL_X - 0.08, 1.18);
+  tag("STICKERS", TR_X + 0.12, 1.18);
 
   // subtle bounce light so the front of the table and apron read
   const frontFill = new THREE.PointLight("#ffe6c2", 3.4, 8, 2);
@@ -437,31 +388,25 @@ export function buildCustomize(ctx: SetContext): StageSet {
   group.add(frontFill);
 
   /* ---- animation + camera -------------------------------------------------------------------- */
-  let brushLift = 0;
-  let brushTarget = 0;
   let now = 0;
 
+  // Frontal, slightly raised view: the strip faces the camera so its HTML paint surface aligns
+  // with the 3D paper (no skewed/tilted trapezoid), while the tabletop still reads as a surface.
   const camera = (aspect: number): CameraSpec =>
-    fitPointsCamera(
-      aspect,
-      [
-        [-1.5, 3.05, -1.26],
-        [1.5, 3.05, -1.26],
-        [-2.5, TABLE_Y, 1.56],
-        [2.5, TABLE_Y, 1.56],
-      ],
-      { fov: 34, pad: 0.035, direction: [0, 0.72, 1], target: [0, 1.35, 0.1] },
-    );
+    fitCamera(aspect, {
+      width: 5.2,
+      height: 4.72,
+      center: [0, 2.43, 0.08],
+      target: [0, 2.43, 0.04],
+      direction: [0, 0.4, 1],
+      fov: 32,
+      pad: 0.03,
+    });
 
-  const update = (time: number, dt: number) => {
+  const update = (time: number, _dt: number) => {
     now = time;
-    brushLift += (brushTarget - brushLift) * Math.min(1, dt * 7);
-    // idle bob + lifted tilt when the brush tool is active
-    brush.position.y = TABLE_Y + 0.062 + Math.sin(time * 1.4) * 0.006 + brushLift * 0.09;
-    brush.position.z = 0.86 - brushLift * 0.36;
-    brush.position.x = -1.12 + brushLift * 0.5;
-    brush.rotation.y = -0.55 + brushLift * 0.38;
-    brush.rotation.z = Math.sin(time * 1.1) * 0.015 + brushLift * 0.14;
+    // gentle warmth flicker on the strip so the paper feels lit by the booth lamps
+    stripMat.envMapIntensity = 0.6 + Math.sin(time * 1.3) * 0.04;
     void now;
   };
 
@@ -470,10 +415,18 @@ export function buildCustomize(ctx: SetContext): StageSet {
     anchors: {
       ...panAnchors,
       ...stickerAnchors,
-      strip: box(-0.04 - STRIP_WORLD_W / 2, -0.04 + STRIP_WORLD_W / 2, TABLE_Y + 0.03, TABLE_Y + 0.07, 0.4 - STRIP_WORLD_H / 2, 0.4 + STRIP_WORLD_H / 2),
-      mat: box(-0.62, 0.66, TABLE_Y, TABLE_Y + 0.05, -0.64, 1.36),
-      plaque: box(-1.52, 1.52, 2.2, 3.04, -1.14, -1.0),
-      actions: box(-1.75, 1.9, 0.25, 0.8, 1.38, 1.56),
+      strip: box(
+        STRIP_CX - STRIP_WORLD_W / 2,
+        STRIP_CX + STRIP_WORLD_W / 2,
+        STRIP_CY - STRIP_WORLD_H / 2,
+        STRIP_CY + STRIP_WORLD_H / 2,
+        STRIP_CZ - 0.02,
+        STRIP_CZ + 0.04,
+      ),
+      mat: box(-0.53, 0.53, STRIP_CY - 1.3, STRIP_CY + 1.3, -1.08, -0.92),
+      plaque: box(-1.53, 1.53, 3.49, 4.47, -1.14, -0.95),
+      // wide enough that the HTML action buttons (centred inside it) never overflow their anchor
+      actions: box(-1.62, 1.62, TABLE_Y, TABLE_Y + 0.04, 1.04, 1.48),
       palette: box(PAL_X - 0.5, PAL_X + 0.5, TABLE_Y, TABLE_Y + 0.16, PAL_Z - 0.65, PAL_Z + 0.65),
       stickers: box(TR_X - 0.54, TR_X + 0.54, TABLE_Y, TABLE_Y + 0.2, TR_Z - 0.7, TR_Z + 0.7),
     },
@@ -484,8 +437,8 @@ export function buildCustomize(ctx: SetContext): StageSet {
       stripMat.color.set("#ffffff");
       stripMat.needsUpdate = true;
     },
-    setActiveTool: (tool: "brush" | "sticker") => {
-      brushTarget = tool === "brush" ? 1 : 0;
+    setActiveTool: () => {
+      // the HTML strip is the painting surface; there is no floating 3D brush to pose
     },
   };
 }

@@ -19,6 +19,7 @@ import {
   type StickerKind,
 } from "./strip";
 import { ScrollFlourish, StickerIcon } from "./ui";
+import { getStyle } from "./styles";
 import { anchorStyle, useStage, useStageFallback } from "../three/Stage";
 
 type Tool = "brush" | "fill" | "sticker";
@@ -38,8 +39,8 @@ const stickerBounds = (x: number, y: number): Pt => [
 ];
 
 /**
- * Scene 4 — the customising table. The 3D stage renders the tabletop, the paint pots, the 3D
- * sticker tokens, the brush and a live copy of the strip (its canvas texture is updated on every
+ * Scene 4 — the customising table. The 3D stage renders the tabletop, the paint pots, the sticker
+ * tokens, an upright copy of the strip and a title plaque (its canvas texture is updated on every
  * stroke). On large screens the HTML controls sit transparently over their 3D counterparts
  * (pans, tokens, action bar, title plaque). On phones those 3D objects are too small to be
  * comfortable touch targets, so an opaque "studio dock" below the table offers the live strip,
@@ -47,12 +48,17 @@ const stickerBounds = (x: number, y: number): Pt => [
  */
 export function Customize({
   base,
+  styleId = "classic",
   onDone,
 }: {
   base: HTMLCanvasElement;
+  styleId?: string;
   onDone: (finished: HTMLCanvasElement, jpeg: string) => void;
 }) {
   const { engine, anchors } = useStage();
+  const style = getStyle(styleId);
+  // bucket fill recolours the Classic paper frame only — the supplied template designs are fixed art
+  const bucketOk = style.bucketFill === true;
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const compositeRef = useRef<HTMLCanvasElement | null>(null);
@@ -145,11 +151,6 @@ export function Customize({
     engine?.setStripCanvas(base);
   }, [engine, base]);
 
-  /* brush / sticker tool drives the 3D brush pose */
-  useEffect(() => {
-    engine?.setActiveTool(tool === "sticker" ? "sticker" : "brush");
-  }, [engine, tool]);
-
   useEffect(() => {
     schedule();
     const wrap = wrapRef.current;
@@ -182,16 +183,17 @@ export function Customize({
     sfx.unlock();
     const [x, y] = toStrip(e.clientX, e.clientY);
 
-    if (tool === "fill") {
-      frameBaseRef.current = renderFrameFill(baseRef.current, PALETTE[colorIdx].value);
+    if (tool === "fill" && bucketOk) {
+      frameBaseRef.current = renderFrameFill(baseRef.current, PALETTE[colorIdx].value, styleId);
       sfx.click();
+      sfx.fill();
       schedule();
       bump();
       return;
     }
 
-    if (tool === "brush") {
-      if (!isOnPaper(x, y)) {
+    if (tool === "brush" || tool === "fill") {
+      if (!isOnPaper(x, y, styleId)) {
         // the brush refuses to mark the photos or the mat
         sfx.error();
         return;
@@ -252,7 +254,7 @@ export function Customize({
       const strokes = annRef.current.strokes;
       const cur = strokes[strokes.length - 1];
       if (!cur) return;
-      const onPaper = isOnPaper(x, y);
+      const onPaper = isOnPaper(x, y, styleId);
       if (!onPaper) {
         drag.lifted = true;
         return;
@@ -264,7 +266,7 @@ export function Customize({
       } else {
         const last = cur.pts[cur.pts.length - 1];
         if (Math.hypot(x - last[0], y - last[1]) < 7) return;
-        if (!isOnPaper((x + last[0]) / 2, (y + last[1]) / 2)) {
+        if (!isOnPaper((x + last[0]) / 2, (y + last[1]) / 2, styleId)) {
           strokes.push({ color: cur.color, size: cur.size, pts: [[x, y]] });
         } else {
           cur.pts.push([x, y]);
@@ -298,7 +300,7 @@ export function Customize({
     sfx.unlock();
     sfx.click();
     setColorIdx(i);
-    setTool((current) => (current === "fill" ? "fill" : "brush"));
+    setTool((current) => (current === "fill" && bucketOk ? "fill" : "brush"));
   };
   const chooseSticker = (i: number) => {
     sfx.unlock();
@@ -338,8 +340,10 @@ export function Customize({
     annRef.current.stickers.length > 0;
   const hint =
     tool === "brush"
-      ? `${PALETTE[colorIdx].name} brush · drag on the white paper to paint — it won't mark your photos.`
-      : tool === "fill"
+      ? bucketOk
+        ? `${PALETTE[colorIdx].name} brush · drag on the white paper to paint — it won't mark your photos.`
+        : `${PALETTE[colorIdx].name} brush · drag on the open paper to paint — your photos and ${style.name} design stay untouched.`
+      : tool === "fill" && bucketOk
         ? `Tap the strip to fill its frame ${PALETTE[colorIdx].name}. The photos and Virtual Photobooth logo stay unchanged.`
         : `${STICKERS[stickerIdx].name} sticker · tap the strip to place it, then drag it wherever you like.`;
 
@@ -349,8 +353,9 @@ export function Customize({
     // wide: the transparent pointer surface sits exactly over the strip lying on the 3D table
     style: mode === "wide" ? anchorStyle(anchors, "strip", { pad: 2 }) : undefined,
     role: "img" as const,
-    "aria-label":
-      "Photo strip. Paint the paper, bucket-fill the frame, or place and drag stickers.",
+    "aria-label": bucketOk
+      ? "Photo strip. Paint the paper, bucket-fill the frame, or place and drag stickers."
+      : `Photo strip. Paint the open paper or place and drag stickers — the ${style.name} design stays as supplied.`,
     onPointerDown,
     onPointerMove,
     onPointerUp: endDrag,
@@ -426,33 +431,33 @@ export function Customize({
     );
   };
 
-  /* ---- anchored (wide) layout helpers ---- */
+  /* ---- anchor geometry for the wide (3D) layout ---- */
   const matA = anchors.mat;
-  const plaqueA = anchors.plaque;
-  // the live hint sits on the dark teal wall between the title plaque and the tabletop (under the
-  // mat it would collide with the 3D "YOUR STRIP" tag and the action bar)
-  const hintW = matA ? Math.round(Math.min(matA.w + 320, 520)) : 0;
-  const hintStyle: CSSProperties | undefined =
-    matA && plaqueA
-      ? {
-          left: `${Math.round(matA.x + matA.w / 2 - hintW / 2)}px`,
-          top: `${Math.round(plaqueA.y + plaqueA.h + 6)}px`,
-          width: `${hintW}px`,
-        }
-      : undefined;
+  // the live hint sits on the clear tabletop between the mat and the action bar. Its width follows
+  // the mat so it always fits between the palette tray and the sticker tray at any aspect ratio.
+  const hintW = matA ? Math.round(Math.min(330, matA.w * 1.75)) : 0;
+  const hintStyle: CSSProperties | undefined = matA
+    ? {
+        left: `${Math.round(matA.x + matA.w / 2 - hintW / 2)}px`,
+        top: `${Math.round(matA.y + matA.h + 10)}px`,
+        width: `${hintW}px`,
+      }
+    : undefined;
 
   const actionsNode = (
     <>
-      <button
-        type="button"
-        className={`pb-btn-ghost pb-fill-tool${tool === "fill" ? " active" : ""}`}
-        onClick={chooseFill}
-        aria-pressed={tool === "fill"}
-        title="Fill the photo strip frame with the selected color"
-      >
-        <PaintBucket size={15} strokeWidth={2.6} aria-hidden="true" />
-        BUCKET FILL
-      </button>
+      {bucketOk && (
+        <button
+          type="button"
+          className={`pb-btn-ghost pb-fill-tool${tool === "fill" ? " active" : ""}`}
+          onClick={chooseFill}
+          aria-pressed={tool === "fill"}
+          title="Fill the photo strip frame with the selected color"
+        >
+          <PaintBucket size={15} strokeWidth={2.6} aria-hidden="true" />
+          BUCKET FILL
+        </button>
+      )}
       <button type="button" className="pb-btn-ghost" onClick={reset} disabled={!hasMarks}>
         <RotateCcw size={15} strokeWidth={2.6} aria-hidden="true" />
         RESET
@@ -514,7 +519,7 @@ export function Customize({
               </div>
             </div>
             <div className="pb-dock-row">
-              <span className="pb-dock-label">3D STICKERS</span>
+              <span className="pb-dock-label">STICKERS</span>
               <div className="pb-sticker-grid pb-sticker-grid-dock" role="group" aria-label="Stickers">
                 {STICKERS.map((_, i) => stickerButton(i, "pad"))}
               </div>
@@ -534,7 +539,7 @@ export function Customize({
                 <div className="pb-pans" role="group" aria-label="Paint colors">
                   {PALETTE.map((_, i) => panButton(i, "pad"))}
                 </div>
-                <span className="pb-tag">3D PAINTBRUSH</span>
+                <span className="pb-tag">PAINTBRUSH</span>
               </div>
 
               <div className="pb-mat">
@@ -545,7 +550,7 @@ export function Customize({
               </div>
 
               <div className="pb-tray stickers">
-                <span className="pb-tray-name">3D STICKERS</span>
+                <span className="pb-tray-name">STICKERS</span>
                 <div className="pb-sticker-grid" role="group" aria-label="Stickers">
                   {STICKERS.map((_, i) => stickerButton(i, "pad"))}
                 </div>

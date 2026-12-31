@@ -116,8 +116,8 @@ export class PhotoboothEngine {
   private readonly envRT: THREE.WebGLRenderTarget;
   private readonly stripTexture: THREE.CanvasTexture;
   private readonly stripScratch: HTMLCanvasElement;
-  private readonly feedTextures: [THREE.CanvasTexture, THREE.CanvasTexture];
-  private readonly feedScratches: [HTMLCanvasElement, HTMLCanvasElement];
+  private readonly feedTextures: THREE.CanvasTexture[];
+  private readonly feedScratches: HTMLCanvasElement[];
   private readonly feedDisplays: { mat: THREE.MeshBasicMaterial; standby: THREE.Texture | null }[] = [];
   private readonly resizeObserver: ResizeObserver;
   private readonly reducedMotion: boolean;
@@ -137,7 +137,7 @@ export class PhotoboothEngine {
   private time = 0;
   private disposed = false;
 
-  private feeds: [FeedSlot, FeedSlot] | null = null;
+  private feeds: FeedSlot[] | null = null;
 
   private anim: CameraAnim = { lobbyEnter: 0, boothIntro: 0 };
   private lobbyPlaying = false;
@@ -214,8 +214,8 @@ export class PhotoboothEngine {
     // Shared strip canvas texture (dispenser, customiser and ready plaque all use the same paper)
     this.stripScratch = document.createElement("canvas");
     this.stripScratch.width = 600;
-    this.stripScratch.height = 1271;
-    this.stripScratch.getContext("2d")?.drawImage(makeBlankStripCanvas(), 0, 0, 600, 1271);
+    this.stripScratch.height = 1800;
+    this.stripScratch.getContext("2d")?.drawImage(makeBlankStripCanvas(), 0, 0, 600, 1800);
     this.stripTexture = new THREE.CanvasTexture(this.stripScratch);
     this.stripTexture.colorSpace = THREE.SRGBColorSpace;
     this.stripTexture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -236,39 +236,33 @@ export class PhotoboothEngine {
       }
       return c;
     };
-    this.feedScratches = [blankFeed(), blankFeed()];
-    this.feedTextures = [
-      new THREE.CanvasTexture(this.feedScratches[0]),
-      new THREE.CanvasTexture(this.feedScratches[1]),
-    ];
-    for (const tex of this.feedTextures) {
+    this.feedScratches = [0, 1, 2, 3].map(() => blankFeed());
+    this.feedTextures = this.feedScratches.map((c) => {
+      const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+      return tex;
+    });
+    // Collect the four booth screens in seat order so texture i always feeds screen i.
+    const displays: { mesh: THREE.Mesh; idx: number }[] = [];
+    this.sets.boothInterior.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      const idx = mesh.userData?.feedIndex;
+      if (typeof idx === "number" && idx >= 0 && idx < 4 && mesh instanceof THREE.Mesh) {
+        displays.push({ mesh, idx });
+      }
+    });
+    displays.sort((a, b) => a.idx - b.idx);
+    this.feedDisplays.length = 0;
+    for (const { mesh, idx } of displays) {
+      const mat = mesh.material as THREE.MeshBasicMaterial;
+      mat.map = this.feedTextures[idx];
+      mat.needsUpdate = true;
+      this.feedDisplays[idx] = {
+        mat,
+        standby: (mesh.userData.standby as THREE.Texture | undefined) ?? null,
+      };
     }
-    this.sets.boothInterior.group.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      const idx = mesh.userData?.feedIndex;
-      if ((idx === 0 || idx === 1) && mesh instanceof THREE.Mesh) {
-        const mat = mesh.material as THREE.MeshBasicMaterial;
-        this.feedDisplays.push({
-          mat,
-          standby: (mesh.userData.standby as THREE.Texture | undefined) ?? mat.map ?? null,
-        });
-        void idx;
-      }
-    });
-    // Feed display meshes were collected in traversal order; assign each its matching texture
-    let displayI = 0;
-    this.sets.boothInterior.group.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      const idx = mesh.userData?.feedIndex;
-      if ((idx === 0 || idx === 1) && mesh instanceof THREE.Mesh) {
-        const mat = mesh.material as THREE.MeshBasicMaterial;
-        mat.map = this.feedTextures[displayI];
-        mat.needsUpdate = true;
-        displayI++;
-      }
-    });
 
     // Post-processing: render → GTAO (high tier) → thresholded bloom → motion blur → ACES output
     this.composer = new EffectComposer(this.renderer);
@@ -370,29 +364,24 @@ export class PhotoboothEngine {
     this.lobbyDuration = Math.max(0.4, durationMs / 1000);
   }
 
-  setFeeds(feeds: [FeedSlot, FeedSlot] | null) {
-    this.feeds = feeds;
-    if (!feeds) {
-      this.feedDisplays.forEach((d, i) => {
-        if (d.standby) {
+  setFeeds(feeds: FeedSlot[] | null) {
+    this.feeds = feeds && feeds.length ? feeds.slice(0, 4) : null;
+    // the booth camera wall re-lays out for 1 (full), 2–3 (side by side) or 4 (2×2) feeds
+    this.sets.boothInterior.setFeedLayout?.(this.feeds ? this.feeds.length : 0);
+    if (!this.feeds) {
+      this.feedDisplays.forEach((d) => {
+        if (d && d.standby) {
           d.mat.map = d.standby;
           d.mat.needsUpdate = true;
         }
-        void i;
       });
     } else {
       // restore live textures if we were showing standby cards
-      let i = 0;
-      this.sets.boothInterior.group.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        const idx = mesh.userData?.feedIndex;
-        if ((idx === 0 || idx === 1) && mesh instanceof THREE.Mesh) {
-          const mat = mesh.material as THREE.MeshBasicMaterial;
-          if (mat.map !== this.feedTextures[i]) {
-            mat.map = this.feedTextures[i];
-            mat.needsUpdate = true;
-          }
-          i++;
+      this.feedDisplays.forEach((d, i) => {
+        const tex = this.feedTextures[i];
+        if (d && tex && d.mat.map !== tex) {
+          d.mat.map = tex;
+          d.mat.needsUpdate = true;
         }
       });
     }
@@ -420,6 +409,12 @@ export class PhotoboothEngine {
 
   setActiveTool(tool: "brush" | "sticker") {
     this.sets.customize.setActiveTool?.(tool);
+  }
+
+  /** Ready plaque: compact mode centres the strip and hides the right-hand control column. */
+  setReadyCompact(compact: boolean) {
+    this.sets.ready.setCompact?.(compact);
+    this.forceAnchors = true;
   }
 
   pressButton() {
@@ -505,7 +500,7 @@ export class PhotoboothEngine {
 
     // Live screen feeds
     if (this.activeKey === "boothInterior" && this.feeds) {
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < this.feeds.length && i < 4; i++) {
         const slot = this.feeds[i];
         const scratch = this.feedScratches[i];
         const ctx = scratch.getContext("2d");

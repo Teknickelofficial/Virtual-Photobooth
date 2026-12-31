@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowRight, Check, Copy, RefreshCw, Users } from "lucide-react";
-import type { BoothLink } from "./boothLink";
+import { ArrowRight, Check, Copy, RefreshCw, SlidersHorizontal } from "lucide-react";
+import type { BoothLink, SessionSettings } from "./boothLink";
 import { useBoothLink } from "./boothLink";
-import type { CameraFeeds, FeedSlot } from "./cameras";
+import type { CameraFeeds, FeedSlot, SeatIndex } from "./cameras";
 import { createDemoSlot, createStreamSlot, useCameraFeeds } from "./cameras";
+import { FILTERS, getFilter, withFilter } from "./filters";
+import { STYLES, getStyle, preloadStyleAssets } from "./styles";
 import { sfx } from "./sound";
 import {
-  PHOTO_COUNT,
   captureComposite,
   copyText,
+  formatSessionDate,
   loadStripImage,
   renderBaseStrip,
   stripToJpegDataUrl,
@@ -23,24 +25,34 @@ type CopyState = "idle" | "copied" | "failed";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
-/* Shoot timeline (ms from the session start). Both paired devices run the exact same timeline
- * from the same epoch-ms timestamp (host clock, offset-corrected on the guest), so countdowns,
- * flashes and shutters stay in step on both screens. */
+/* Shoot timeline (ms from the session start). Every device runs the exact same timeline from the
+ * same epoch-ms timestamp (host clock, offset-corrected on the guest), so countdowns, flashes and
+ * shutters stay in step everywhere. */
 const SETTLE_MS = 700;
 const TICK_MS = 1000;
 const PAUSE_MS = 520;
 const ROUND_MS = SETTLE_MS + 5 * TICK_MS + PAUSE_MS; // 6220
 const SHOT_AT_MS = SETTLE_MS + 5 * TICK_MS; // 5700 into each round
 const OUTRO_MS = 1250;
-/** How long the guest waits for the host's finished base strip before using its own copy. */
+/** How long a guest waits for the host's finished base strip before using its own copy. */
 const GUEST_RESULT_WAIT_MS = 7000;
 /** How long a guest waits for the host to answer a start request. */
 const REQUEST_TIMEOUT_MS = 6500;
-/** Lead time so both devices are ready before the first countdown tick. */
+/** Lead time so every device is ready before the first countdown tick. */
 const HOST_LEAD_MS = 1150;
+
+const NUMBER_WORDS = ["", "ONE", "TWO", "THREE", "FOUR"] as const;
+const peopleWord = (n: number) => NUMBER_WORDS[Math.max(1, Math.min(4, n))];
 
 const newSessionId = () =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+const SEATS: SeatIndex[] = [0, 1, 2, 3];
+
+/** "HOST" for seat 0, "GUEST 1"…"GUEST 3" for the others. */
+function seatTitle(seat: number) {
+  return seat === 0 ? "HOST" : `GUEST ${seat}`;
+}
 
 /** A tiny thumbnail of a photo already taken, shown in the film strip beside the counter. */
 function MiniShot({ photo }: { photo: HTMLCanvasElement }) {
@@ -60,77 +72,82 @@ function MiniShot({ photo }: { photo: HTMLCanvasElement }) {
 
 function chipClass(kind: FeedSlot["kind"] | undefined) {
   if (kind === "camera" || kind === "partner") return " real";
-  if (kind === "shared") return " shared";
+  if (kind === "demo") return " demo";
   return "";
 }
 
-type Overlay = { local?: FeedSlot; localDemo?: FeedSlot; remote?: FeedSlot; remoteDemo?: FeedSlot };
+function peopleBlurb(people: number) {
+  if (people <= 1) return "Solo — your camera fills every photo.";
+  if (people === 2) return "Two seats side by side in every photo.";
+  if (people === 3) return "Three seats across in every photo.";
+  return "Four seats in a 2×2 grid in every photo.";
+}
 
 /**
- * The two feeds shown in the booth. Solo, these are the local camera feeds from `useCameraFeeds`.
- * While paired, the host always fills the left screen (camera 1) and the guest the right screen
- * (camera 2) on BOTH devices, so the photos are identical on either side.
+ * Live feeds for all four seats. This device fills its own seat (host = 0, guest = assigned seat);
+ * other seats show the live WebRTC stream when one has arrived and a demo sitter otherwise. The
+ * array is indexed by seat, so every device composites the same seat order.
  */
-function useBoothSlots(cams: CameraFeeds, link: BoothLink): [FeedSlot, FeedSlot] | null {
-  const paired = link.connected;
-  const role = link.role;
-  const { slots: base, localStream } = cams;
-  const remote = link.remoteStream;
-  const [overlay, setOverlay] = useState<Overlay | null>(null);
+function useBoothSlots(cams: CameraFeeds, link: BoothLink, people: number): (FeedSlot | null)[] | null {
+  const ownSeat = Math.max(0, Math.min(3, link.seat)) as SeatIndex;
+  const localStream = cams.localStream;
+  const localBase = cams.local;
+  const connected = link.connected;
+  const count = Math.max(1, Math.min(4, people));
+
+  const remote = link.participants
+    .filter((p) => !p.self && p.stream && p.seat >= 0 && p.seat < 4)
+    .map((p) => ({ seat: p.seat as SeatIndex, stream: p.stream as MediaStream, peerId: p.peerId }))
+    .sort((a, b) => a.seat - b.seat);
+  // stable string keys so the slot effect only reruns when streams or the roster really change
+  const remoteKey = remote.map((r) => `${r.seat}:${r.peerId}`).join(",");
+
+  const [overlay, setOverlay] = useState<(FeedSlot | null)[] | null>(null);
+  const remoteRef = useRef(remote);
+  remoteRef.current = remote;
 
   useEffect(() => {
-    if (!paired) {
-      setOverlay(null);
-      return;
-    }
     const disposers: (() => void)[] = [];
     const onDispose = (fn: () => void) => {
       disposers.push(fn);
     };
-    const localIdx: 0 | 1 = role === "host" ? 0 : 1;
-    const remoteIdx: 0 | 1 = role === "host" ? 1 : 0;
-    const next: Overlay = {};
-    if (localStream) {
-      const made = createStreamSlot(localStream, localIdx, "partner", "Live · you");
-      next.local = made.slot;
-      disposers.push(made.dispose);
-    } else {
-      next.localDemo = createDemoSlot(localIdx, onDispose);
-    }
-    if (remote) {
-      const made = createStreamSlot(remote, remoteIdx, "partner", "Live · partner");
-      next.remote = made.slot;
-      disposers.push(made.dispose);
-    } else {
-      // no video from the partner (no camera there, or the call is still connecting)
-      next.remoteDemo = createDemoSlot(remoteIdx, onDispose, "Partner · demo");
+    const next: (FeedSlot | null)[] = [null, null, null, null];
+    for (const seat of SEATS) {
+      if (seat >= count) continue;
+      if (seat === ownSeat) {
+        if (localStream) {
+          const made = createStreamSlot(localStream, seat, "camera", "Live · you", seatTitle(seat));
+          next[seat] = made.slot;
+          disposers.push(made.dispose);
+        } else if (localBase) {
+          next[seat] = { ...localBase, index: seat, label: seatTitle(seat) };
+        }
+        continue;
+      }
+      const r = remoteRef.current.find((x) => x.seat === seat);
+      if (r) {
+        const made = createStreamSlot(r.stream, seat, "partner", "Live", seatTitle(seat));
+        next[seat] = made.slot;
+        disposers.push(made.dispose);
+      } else {
+        next[seat] = createDemoSlot(seat, onDispose, "Demo guest", seatTitle(seat));
+      }
     }
     setOverlay(next);
     return () => {
       while (disposers.length) disposers.pop()!();
     };
-  }, [paired, role, localStream, remote]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownSeat, localStream, localBase, remoteKey, connected, count]);
 
-  return useMemo(() => {
-    if (!paired) return base;
-    if (!overlay) return null;
-    const localIdx: 0 | 1 = role === "host" ? 0 : 1;
-    const remoteIdx: 0 | 1 = role === "host" ? 1 : 0;
-    const arr: [FeedSlot, FeedSlot] = [null as unknown as FeedSlot, null as unknown as FeedSlot];
-    arr[localIdx] = (overlay.local ?? overlay.localDemo)!;
-    arr[remoteIdx] = (overlay.remote ?? overlay.remoteDemo)!;
-    return arr;
-  }, [paired, base, overlay, role]);
+  return overlay;
 }
 
 /**
- * Scene 2 — inside the booth. The 3D stage draws the room, the two screens (fed by the live
- * camera textures) and the big red dome; this component overlays the invite plaque (booth code +
- * join form), the live status chips, the countdown and the real, accessible controls.
- *
- * Paired play is host-authoritative: either side may ask to start, but the host decides the
- * shared start time and sends the finished base strip to the guest. The guest also captures
- * locally as a backup and falls back to its own copy if the partner's strip doesn't arrive.
+ * Scene 2 — inside the booth. The 3D stage draws the room, the camera wall (1 full, 2–3 side by
+ * side, 4 in a 2×2 grid — matching exactly how the photos are composited) and the big red dome.
+ * This component overlays the session setup (host-controlled, mirrored to every guest), the
+ * invite plaque, live status chips, the countdown and the accessible controls.
  */
 export function Booth({
   onComplete,
@@ -138,33 +155,36 @@ export function Booth({
   boothMode,
   setBoothMode,
 }: {
-  onComplete: (base: HTMLCanvasElement) => void;
+  onComplete: (base: HTMLCanvasElement, settings: SessionSettings) => void;
   notify: (message: string) => void;
   boothMode: BoothMode;
   setBoothMode: (mode: BoothMode) => void;
 }) {
   const { engine, anchors } = useStage();
-  // WebGL off / stage never came up → one plain HTML booth (feeds + red button + pairing)
+  // WebGL off / stage never came up → one plain HTML booth (feeds + red button + setup + pairing)
   const fallback = useStageFallback(!!anchors.plaque || !!anchors.button);
   const cams = useCameraFeeds(true);
   const { loading, notice, retry, localStream } = cams;
   const alive = useRef(true);
-  const slotsRef = useRef<[FeedSlot, FeedSlot] | null>(null);
+  const slotsRef = useRef<FeedSlot[]>([]);
+  const readyRef = useRef(false);
+  const snapshotRef = useRef<SessionSettings | null>(null);
 
-  const startRef = useRef<(localAt: number, session: string, fromPartner: boolean) => void>(() => {});
+  const startRef = useRef<(localAt: number, session: string, settings: SessionSettings) => void>(() => {});
   const requestRef = useRef<(session: string) => void>(() => {});
   const resultRef = useRef<(session: string, image: string) => void>(() => {});
-  const runSessionRef = useRef<(startAt: number, session: string, isHost: boolean) => Promise<void>>(
-    async () => {},
-  );
+  const runSessionRef = useRef<
+    (startAt: number, session: string, isHost: boolean, settings: SessionSettings) => Promise<void>
+  >(async () => {});
   const link = useBoothLink(localStream, {
-    onStart: (at, session) => startRef.current(at, session, true),
+    onStart: (at, session, settings) => startRef.current(at, session, settings),
     onStartRequest: (session) => requestRef.current(session),
     onResult: (session, image) => resultRef.current(session, image),
   });
   const linkRef = useRef(link);
   linkRef.current = link;
-  const slots = useBoothSlots(cams, link);
+  const settings = link.settings;
+  const overlay = useBoothSlots(cams, link, settings.people);
 
   const [copied, setCopied] = useState<CopyState>("idle");
   const [phase, setPhaseState] = useState<Phase>("idle");
@@ -179,6 +199,7 @@ export function Booth({
   const [finishingNote, setFinishingNote] = useState("");
   const copyTimer = useRef(0);
   const waitTimer = useRef(0);
+  const fallbackScrollRef = useRef<HTMLDivElement>(null);
   const runningRef = useRef(false);
   const waitingRef = useRef<string | null>(null);
   const pendingResultRef = useRef<{ session: string; resolve: (image: string) => void } | null>(null);
@@ -186,6 +207,34 @@ export function Booth({
   const pendingRequestRef = useRef<{ session: string; at: number } | null>(null);
   const reduced = useReducedMotion() ?? false;
   const joinId = useId();
+
+  const style = getStyle(settings.styleId);
+  const filter = getFilter(settings.filterId);
+  const photoCount = style.photoCount;
+
+  /* every feed that goes on screen or into a photo carries the selected live filter */
+  const filtered = useMemo(
+    () => (overlay ? overlay.map((s) => (s ? withFilter(s, settings.filterId) : null)) : null),
+    [overlay, settings.filterId],
+  );
+  const livePeople = Math.max(1, Math.min(4, settings.people));
+  const wallSlots = useMemo(() => {
+    if (!filtered) return null;
+    const out: FeedSlot[] = [];
+    for (let i = 0; i < livePeople; i++) {
+      const s = filtered[i];
+      if (!s) return null;
+      out.push(s);
+    }
+    return out;
+  }, [filtered, livePeople]);
+
+  const slots = wallSlots;
+  const slotsReady = !!wallSlots && wallSlots.length === livePeople;
+  const wallRef = useRef<FeedSlot[] | null>(null);
+  wallRef.current = wallSlots;
+  slotsRef.current = wallSlots ?? [];
+  readyRef.current = slotsReady;
 
   const setPhase = useCallback((next: Phase) => {
     phaseRef.current = next;
@@ -195,6 +244,7 @@ export function Booth({
   useEffect(() => {
     alive.current = true;
     setBoothMode("invite");
+    void preloadStyleAssets();
     return () => {
       alive.current = false;
       window.clearTimeout(copyTimer.current);
@@ -202,14 +252,10 @@ export function Booth({
     };
   }, [setBoothMode]);
 
+  /* keep the 3D screens fed with the live (filtered) textures */
   useEffect(() => {
-    slotsRef.current = slots;
-  }, [slots]);
-
-  /* keep the 3D screens fed with the live textures */
-  useEffect(() => {
-    engine?.setFeeds(slots);
-  }, [engine, slots]);
+    engine?.setFeeds(wallSlots);
+  }, [engine, wallSlots]);
   useEffect(
     () => () => {
       engine?.setFeeds(null);
@@ -234,7 +280,7 @@ export function Booth({
     window.clearTimeout(copyTimer.current);
     if (ok) {
       setCopied("copied");
-      notify(`Booth code ${linkRef.current.code} copied — send it to your partner!`);
+      notify(`Booth code ${linkRef.current.code} copied — send it to everyone joining your booth!`);
       copyTimer.current = window.setTimeout(() => setCopied("idle"), 2200);
     } else {
       setCopied("failed");
@@ -283,14 +329,16 @@ export function Booth({
       };
       pendingResultRef.current = { session, resolve: (image) => finish(image) };
       const timeout = window.setTimeout(() => finish(null), GUEST_RESULT_WAIT_MS);
-      // if the partner disconnects mid-wait there is no point waiting out the full timeout
+      // if the room drops mid-wait there is no point waiting out the full timeout
       const poll = window.setInterval(() => {
         if (!linkRef.current.connected) finish(null);
       }, 400);
     });
 
   /** Runs the whole photo session on an absolute timeline anchored at `startAt` (local epoch ms). */
-  const runSession = async (startAt: number, session: string, isHost: boolean) => {
+  const runSession = async (startAt: number, session: string, isHost: boolean, snap: SessionSettings) => {
+    const count = getStyle(snap.styleId).photoCount;
+    const people = Math.max(1, Math.min(4, snap.people));
     setPhase("shooting");
     setFinishingNote("");
     setRound(0);
@@ -302,7 +350,7 @@ export function Booth({
       if (d > 0) await sleep(d);
     };
 
-    for (let i = 0; i < PHOTO_COUNT; i++) {
+    for (let i = 0; i < count; i++) {
       const roundStart = startAt + i * ROUND_MS;
       await waitUntil(roundStart);
       if (!alive.current) return;
@@ -322,7 +370,7 @@ export function Booth({
       sfx.shutter();
       setFlashAt(performance.now());
       const current = slotsRef.current;
-      if (current) taken.push(captureComposite(current));
+      if (current && current.length >= people) taken.push(captureComposite(current, people));
       setShots([...taken]);
 
       await waitUntil(roundStart + ROUND_MS);
@@ -331,7 +379,7 @@ export function Booth({
 
     setPhase("finishing");
     sfx.chime();
-    const finishAt = startAt + PHOTO_COUNT * ROUND_MS + OUTRO_MS;
+    const finishAt = startAt + count * ROUND_MS + OUTRO_MS;
     await waitUntil(finishAt);
     if (!alive.current) return;
     try {
@@ -341,8 +389,8 @@ export function Booth({
     }
     if (!alive.current) return;
 
-    if (taken.length !== PHOTO_COUNT) {
-      // the feeds weren't ready on every shot (e.g. a partner joined mid-session): let them retry
+    if (taken.length !== count) {
+      // a feed wasn't ready on some shot — let the host try again
       runningRef.current = false;
       setPhase("idle");
       setRound(0);
@@ -353,39 +401,43 @@ export function Booth({
       return;
     }
 
-    const own = renderBaseStrip(taken);
+    const own = renderBaseStrip(taken, {
+      styleId: snap.styleId,
+      dateStamp: snap.dateStamp,
+      date: new Date(),
+    });
     const paired = linkRef.current.connected;
 
     if (isHost) {
       if (paired) {
         // the host owns the strip: send the same base strip the host keeps
         const sent = linkRef.current.sendResult(session, stripToJpegDataUrl(own, 960, 0.86));
-        if (!sent) notify("Your partner's connection dropped — they'll use their own copy of the photos.");
+        if (!sent) notify("Someone's connection dropped — they'll print from their own copy of the photos.");
       }
-      onComplete(own);
+      onComplete(own, snap);
       return;
     }
 
     // Guest: prefer the host's composited strip; fall back to the locally captured copy.
     if (!paired) {
-      onComplete(own);
+      onComplete(own, snap);
       return;
     }
-    setFinishingNote("Waiting for your partner's strip…");
+    setFinishingNote(`Waiting for the host's strip…`);
     const image = await waitForResult(session);
     if (!alive.current) return;
     if (image) {
       try {
         const decoded = await loadStripImage(image);
         if (!alive.current) return;
-        onComplete(decoded);
+        onComplete(decoded, snap);
         return;
       } catch {
         /* fall through to our own copy */
       }
     }
-    notify("Your partner's strip didn't arrive in time, so yours was printed from your own cameras.");
-    onComplete(own);
+    notify("The host's strip didn't arrive in time, so yours was printed from your own cameras.");
+    onComplete(own, snap);
   };
 
   runSessionRef.current = runSession;
@@ -397,24 +449,25 @@ export function Booth({
       !runningRef.current &&
       waitingRef.current === null &&
       phaseRef.current === "idle" &&
-      !!slotsRef.current &&
-      l.status !== "joining" &&
-      l.partnerResolved
+      readyRef.current &&
+      l.status !== "joining"
     );
   }, []);
 
   const beginHostSession = useCallback(
     (session: string) => {
-      if (runningRef.current || phaseRef.current !== "idle" || !slotsRef.current) return false;
+      if (runningRef.current || phaseRef.current !== "idle" || !readyRef.current) return false;
       sfx.unlock();
       const l = linkRef.current;
+      const snap: SessionSettings = { ...l.settings };
+      snapshotRef.current = snap;
       const startAt = Date.now() + (l.connected ? HOST_LEAD_MS : 140);
-      if (l.connected) l.broadcastStart(startAt, session);
+      if (l.connected) l.broadcastStart(startAt, session, snap);
       runningRef.current = true;
       // step from the invite plaque into the booth interior (3D camera pulls back to the screens)
       setBoothMode("interior");
       engine?.pressButton();
-      void runSessionRef.current(startAt, session, true);
+      void runSessionRef.current(startAt, session, true, snap);
       return true;
     },
     [engine, setBoothMode],
@@ -436,7 +489,7 @@ export function Booth({
 
   useEffect(() => {
     if (phase === "idle") tryStartPending();
-  }, [phase, link.partnerResolved, link.connected, slots, tryStartPending]);
+  }, [phase, link.connected, link.settings, slotsReady, tryStartPending]);
 
   requestRef.current = (session) => {
     if (linkRef.current.role !== "host") return;
@@ -444,18 +497,19 @@ export function Booth({
     tryStartPending();
   };
 
-  startRef.current = (localAt, session, fromPartner) => {
-    if (!fromPartner || linkRef.current.role !== "guest") return;
+  startRef.current = (localAt, session, snap) => {
+    if (linkRef.current.role !== "guest") return;
     if (waitingRef.current !== session && runningRef.current) return;
     window.clearTimeout(waitTimer.current);
     waitingRef.current = null;
     setWaitingHost(false);
-    if (runningRef.current || !slotsRef.current) return;
+    if (runningRef.current || !readyRef.current) return;
     runningRef.current = true;
+    snapshotRef.current = snap;
     setBoothMode("interior");
     engine?.pressButton();
     const startAt = Math.max(localAt, Date.now() + 80);
-    void runSessionRef.current(startAt, session, false);
+    void runSessionRef.current(startAt, session, false, snap);
   };
 
   const onGo = () => {
@@ -464,14 +518,14 @@ export function Booth({
       return;
     }
     sfx.unlock();
-    sfx.click();
+    sfx.lever();
     const session = newSessionId();
     const l = linkRef.current;
     if (!l.connected || l.role === "host") {
       beginHostSession(session);
       return;
     }
-    // Guest: ask the host to start; the host answers with the authoritative start time.
+    // Guest: ask the host to start; the host answers with the authoritative start time + settings.
     engine?.pressButton();
     waitingRef.current = session;
     setWaitingHost(true);
@@ -479,7 +533,6 @@ export function Booth({
     if (!sent) {
       waitingRef.current = null;
       setWaitingHost(false);
-      notify("Couldn't reach your partner — playing solo for this strip.");
       beginHostSession(session);
       return;
     }
@@ -489,28 +542,169 @@ export function Booth({
       waitingRef.current = null;
       setWaitingHost(false);
       sfx.error();
-      notify("Your partner didn't start the session. Press GO to try again.");
+      notify("The host didn't start the session. Press GO to ask again.");
     }, REQUEST_TIMEOUT_MS);
   };
 
-  const roundText = `PHOTO ${Math.min(round + 1, PHOTO_COUNT)} OF ${PHOTO_COUNT}`;
+  /* ---- session setup (host edits; guests see the same values live) ---- */
+  const canEdit = link.role === "host" && !link.locked && phase === "idle";
+  const change = (patch: Partial<SessionSettings>, sound: "dial" | "toggle" = "dial") => {
+    if (!canEdit) {
+      sfx.unlock();
+      sfx.error();
+      return;
+    }
+    sfx.unlock();
+    if (sound === "toggle") sfx.toggle();
+    else sfx.dial();
+    linkRef.current.updateSettings({ ...linkRef.current.settings, ...patch });
+  };
+
+  const setupPanel = (
+    <div className="pb-setup" role="group" aria-label="Session settings">
+      <div className="pb-setup-row">
+        <span className="pb-setup-label">PEOPLE</span>
+        <div className="pb-seg" role="radiogroup" aria-label="How many people are in the photos">
+          {[1, 2, 3, 4].map((n) => (
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={settings.people === n}
+              className={`pb-seg-btn${settings.people === n ? " active" : ""}`}
+              disabled={!canEdit}
+              onClick={() => change({ people: n })}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+        <span className="pb-setup-value">{peopleBlurb(settings.people)}</span>
+      </div>
+
+      <div className="pb-setup-row">
+        <span className="pb-setup-label">STYLE</span>
+        <div className="pb-style-row" role="radiogroup" aria-label="Photostrip style">
+          {STYLES.map((s) => {
+            const active = settings.styleId === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={`${s.name}: ${s.blurb}`}
+                title={`${s.name} — ${s.blurb}`}
+                className={`pb-style-btn${active ? " active" : ""}`}
+                disabled={!canEdit}
+                onClick={() => change({ styleId: s.id })}
+              >
+                <span className={`pb-style-thumb${s.classic ? " classic" : ""}`}>
+                  {s.classic ? <i aria-hidden="true" /> : <img src={s.undatedPlate || s.datedPlate} alt="" draggable={false} />}
+                </span>
+                <span className="pb-style-name">{s.name}</span>
+              </button>
+            );
+          })}
+        </div>
+        <span className="pb-setup-value">
+          {style.name} · {style.photoCount} photos
+          {!style.classic && !settings.dateStamp && style.id === "holiday" ? " · “Happy Holidays!” artwork" : ""}
+          {style.classic ? " · bucket fill & brush" : ""}
+        </span>
+      </div>
+
+      <div className="pb-setup-row">
+        <span className="pb-setup-label">FILTER</span>
+        <div className="pb-filter-row" role="radiogroup" aria-label="Live camera filter">
+          {FILTERS.map((f) => {
+            const active = settings.filterId === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                title={f.blurb}
+                className={`pb-filter-chip${active ? " active" : ""}`}
+                disabled={!canEdit}
+                onClick={() => change({ filterId: f.id })}
+              >
+                <i
+                  aria-hidden="true"
+                  style={{ background: `linear-gradient(135deg, ${f.swatch[0]}, ${f.swatch[1]})` }}
+                />
+                {f.name}
+              </button>
+            );
+          })}
+        </div>
+        <span className="pb-setup-value">{filter.blurb}</span>
+      </div>
+
+      <div className="pb-setup-row">
+        <span className="pb-setup-label">DATE STAMP</span>
+        <div className="pb-seg" role="radiogroup" aria-label="Print the session date on the strip">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={settings.dateStamp}
+            className={`pb-seg-btn wide${settings.dateStamp ? " active" : ""}`}
+            disabled={!canEdit}
+            onClick={() => change({ dateStamp: true }, "toggle")}
+          >
+            YES
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!settings.dateStamp}
+            className={`pb-seg-btn wide${!settings.dateStamp ? " active" : ""}`}
+            disabled={!canEdit}
+            onClick={() => change({ dateStamp: false }, "toggle")}
+          >
+            NO
+          </button>
+        </div>
+        <span className="pb-setup-value">
+          {settings.dateStamp
+            ? `Prints today's date (${formatSessionDate(new Date())}).`
+            : style.id === "holiday"
+              ? "Uses the “Happy Holidays!” plate."
+              : "No date is printed."}
+        </span>
+      </div>
+
+      {!canEdit && (
+        <p className="pb-setup-lock" role="status">
+          {link.role === "guest"
+            ? "The host chooses these — they sync to every seat."
+            : "Settings are locked while the photos are being taken."}
+        </p>
+      )}
+    </div>
+  );
+
+  /* ---- copy ---- */
+  const roundText = `PHOTO ${Math.min(round + 1, photoCount)} OF ${photoCount}`;
   const counterLabel =
     phase === "idle"
       ? waitingHost
-        ? "ASKING YOUR PARTNER…"
+        ? "ASKING THE HOST TO START…"
         : !slots
           ? loading
             ? "WAKING UP THE CAMERAS…"
             : "CAMERAS UNAVAILABLE"
-          : !link.partnerResolved
-            ? "CONNECTING YOUR PARTNER…"
-            : link.connected
-              ? "PRESS GO WHEN YOU ARE BOTH READY"
-              : "PRESS THE RED BUTTON WHEN YOU ARE READY"
+          : link.connected
+            ? link.role === "host"
+              ? "PRESS GO WHEN EVERYONE IS READY"
+              : "PRESS GO TO ASK THE HOST TO START"
+            : "PRESS THE RED BUTTON WHEN YOU ARE READY"
       : phase === "shooting"
         ? `HOLD STILL — ${roundText}`
-        : finishingNote || "ALL FOUR PHOTOS TAKEN — PRINTING…";
+        : finishingNote || `ALL ${peopleWord(photoCount)} PHOTOS TAKEN — PRINTING…`;
 
+  const liveSeats = link.roster.filter((r) => r.cam).length;
   const feedNote: ReactNode = loading ? (
     <span>Waking up the cameras…</span>
   ) : notice ? (
@@ -520,6 +714,7 @@ export function Booth({
         type="button"
         className="pb-retry"
         onClick={() => {
+          sfx.unlock();
           sfx.click();
           retry();
         }}
@@ -530,15 +725,23 @@ export function Booth({
     </>
   ) : slots ? (
     link.connected ? (
-      <span>
-        {link.role === "host"
-          ? "Partner connected — you fill camera 1 (left), your partner fills camera 2 (right)."
-          : "Partner connected — you fill camera 2 (right), your partner fills camera 1 (left)."}
-      </span>
-    ) : slots[0].kind === "shared" ? (
-      <span>One camera found — both screens share it: camera 1 fills the left half of each photo, camera 2 the right.</span>
+      liveSeats < settings.people ? (
+        <span>
+          {liveSeats} of {settings.people} seats have live cameras — the rest show demo guests until they join
+          with code {link.code}.
+        </span>
+      ) : (
+        <span>
+          Everyone is live: {settings.people} {settings.people === 1 ? "seat" : "seats"} of{" "}
+          {settings.people} ready. Photos combine the active seats {settings.people === 1 ? "full frame" : settings.people === 4 ? "in a 2×2 grid" : "side by side"}.
+        </span>
+      )
+    ) : settings.people === 1 ? (
+      <span>Solo shot — your camera fills every photo.</span>
     ) : (
-      <span>Both cameras are live: camera 1 fills the left half of every photo, camera 2 the right.</span>
+      <span>
+        Solo booth: empty seats show demo guests. Share code {link.code} to fill them with live cameras.
+      </span>
     )
   ) : null;
 
@@ -546,49 +749,50 @@ export function Booth({
   const isGuest = link.role === "guest";
   const joining = isGuest && link.status === "joining";
   const inviteTitle = link.connected
-    ? "PARTNER CONNECTED"
+    ? "YOUR BOOTH IS LIVE"
     : joining
       ? "JOINING BOOTH…"
       : isGuest
-        ? "JOIN YOUR PARTNER"
-        : "INVITE YOUR PARTNER";
+        ? "JOIN A BOOTH"
+        : "SET UP YOUR BOOTH";
   const inviteSub = link.connected
     ? isGuest
       ? "YOU JOINED THIS BOOTH"
-      : "YOUR PARTNER JOINED"
+      : link.guestCount > 0
+        ? "YOUR GUESTS ARE HERE"
+        : "YOUR BOOTH IS HOSTED"
     : isGuest
       ? "ENTER BOOTH CODE"
-      : "SHARE BOOTH CODE";
+      : "SHARE BOOTH CODE TO ADD GUESTS";
   const inviteNote = link.connected
     ? isGuest
-      ? "You're in your partner's booth — say hi to each other!"
-      : "You're both in the same booth now — say hi!"
+      ? `You're in seat ${link.seat} — say hi to everyone!`
+      : settings.people <= link.roster.length
+        ? "Everyone is here — press GO when you're ready!"
+        : settings.people === 1
+          ? "Solo session — press GO when you're ready."
+          : `Waiting for ${settings.people - link.roster.length} more ${settings.people - link.roster.length === 1 ? "person" : "people"} — or press GO and demo guests fill the empty seats.`
     : joining
-      ? "Looking for your partner's booth…"
+      ? "Looking for the host's booth…"
       : isGuest
-        ? "Enter your partner's code to join their booth"
+        ? "Enter the host's code to join their booth"
         : copied === "failed"
           ? "Copy didn't work — select the code and copy it."
-          : "Send this code to join the same booth";
+          : "Share this code so up to three guests can join from their own devices";
 
-  const connectedGap = !link.connected && link.partnerState === "pending";
   const statusNode = link.message ? (
     <p className="pb-invite-warn" role="status">
       {link.message}
     </p>
-  ) : link.connected && connectedGap ? (
+  ) : link.connected && liveSeats < link.roster.length ? (
     <p className="pb-invite-wait" role="status">
       <i aria-hidden="true" />
-      Connecting your cameras…
+      Connecting cameras…
     </p>
-  ) : link.connected && link.partnerState === "demo" && !link.message ? (
-    <p className="pb-invite-wait soft" role="status">
-      Demo feed standing in for your partner
-    </p>
-  ) : link.status === "waiting" ? (
+  ) : link.status === "waiting" && !link.connected ? (
     <p className="pb-invite-wait" role="status">
       <i aria-hidden="true" />
-      Waiting for your partner to join…
+      Waiting for guests to join…
     </p>
   ) : joining ? (
     <p className="pb-invite-wait" role="status">
@@ -597,7 +801,7 @@ export function Booth({
     </p>
   ) : null;
 
-  const copyButton = !link.connected && !isGuest ? (
+  const copyButton = !link.connected && !isGuest && link.status !== "joining" ? (
     <button type="button" className="pb-btn-gold pb-code-copy" onClick={() => void copyCode()}>
       {copied === "copied" ? (
         <Check size={16} strokeWidth={3} aria-hidden="true" />
@@ -611,12 +815,12 @@ export function Booth({
   const joinForm =
     link.connected ? (
       <button type="button" className="pb-link-leave" onClick={leavePartner} disabled={phase !== "idle"}>
-        LEAVE BOOTH
+        {isGuest ? "LEAVE BOOTH" : "START A FRESH BOOTH"}
       </button>
     ) : (
       <form className="pb-join" onSubmit={submitJoin}>
         <label className="pb-join-label" htmlFor={joinId}>
-          GOT YOUR PARTNER&apos;S CODE?
+          GOT A BOOTH CODE?
         </label>
         <div className="pb-join-row">
           <input
@@ -655,21 +859,29 @@ export function Booth({
     sfx.click();
     engine?.pressButton();
     setBoothMode("interior");
+    // in the plain HTML fallback the red button sits above the setup panel: bring it into view
+    if (fallback) fallbackScrollRef.current?.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
   };
+  const enterLabel =
+    settings.people === 1 || link.connected
+      ? "STEP UP TO THE RED BUTTON"
+      : "TRY IT WITH DEMO GUESTS";
   const enterCta = (
     <button
       type="button"
       className={`pb-btn-${link.connected ? "red" : "gold"} pb-enter-booth`}
       onClick={enterBooth}
-      disabled={joining || phase !== "idle"}
+      disabled={joining || phase !== "idle" || !slots}
     >
-      {link.connected ? "START — STEP UP TO THE RED BUTTON" : "NO PARTNER YET? GO SOLO"}
+      {enterLabel}
       <ArrowRight size={15} strokeWidth={2.8} aria-hidden="true" />
     </button>
   );
 
   const plaque = anchors.plaque;
-  const compactInvite = !!plaque && plaque.h < 300;
+  // the setup panel is rich: only a comfortably large plaque can host the two-column layout,
+  // otherwise the same content becomes a scrollable sheet at the top of the screen
+  const compactInvite = !!plaque && (plaque.h < 430 || plaque.w < 760);
 
   /* ---- interior (shooting) overlay pieces ---- */
   const btnAnchor = anchors.button;
@@ -679,11 +891,13 @@ export function Booth({
   const plaqueText =
     phase === "shooting"
       ? countdown
-        ? `PHOTO ${Math.min(round + 1, PHOTO_COUNT)} OF ${PHOTO_COUNT} · SMILE IN ${countdown}`
-        : `PHOTO ${Math.min(round + 1, PHOTO_COUNT)} OF ${PHOTO_COUNT} · LOOK AT THE LENS`
-      : finishingNote
-        ? "WAITING FOR YOUR PARTNER'S STRIP…"
-        : "ALL FOUR PHOTOS TAKEN — PRINTING…";
+        ? `PHOTO ${Math.min(round + 1, photoCount)} OF ${photoCount} · SMILE IN ${countdown}`
+        : `PHOTO ${Math.min(round + 1, photoCount)} OF ${photoCount} · LOOK AT THE LENS`
+      : phase === "finishing"
+        ? finishingNote
+          ? finishingNote.toUpperCase()
+          : `ALL ${peopleWord(photoCount)} PHOTOS TAKEN — PRINTING…`
+        : `${style.name.toUpperCase()} · ${settings.people} ${settings.people === 1 ? "PERSON" : "PEOPLE"} · PRESS GO`;
 
   const bigButton = (
     <button
@@ -693,11 +907,11 @@ export function Booth({
       onClick={onGo}
       aria-label={
         waitingHost
-          ? "Waiting for your partner to start"
+          ? "Waiting for the host to start"
           : canStart()
             ? "Start the photo session"
             : phase === "idle"
-              ? "Waiting for cameras and partner"
+              ? "Waiting for cameras to be ready"
               : "Photo session in progress"
       }
     >
@@ -710,7 +924,7 @@ export function Booth({
 
   const screenOverlays = (
     <>
-      {[0, 1].map((i) => {
+      {Array.from({ length: livePeople }, (_, i) => {
         const a = anchors[`screen${i}`];
         if (!a) return null;
         const slot = slots?.[i];
@@ -725,7 +939,7 @@ export function Booth({
                   <i aria-hidden="true" />
                   {label}
                 </span>
-                <span className="pb-screen-tag">CAMERA {i + 1}</span>
+                <span className="pb-screen-tag">{seatTitle(i)}</span>
               </>
             )}
           </div>
@@ -753,7 +967,7 @@ export function Booth({
             transition={{ type: "spring", stiffness: 260, damping: 24 }}
             aria-hidden="true"
           >
-            {Array.from({ length: PHOTO_COUNT }, (_, i) =>
+            {Array.from({ length: photoCount }, (_, i) =>
               shots[i] ? <MiniShot key={i} photo={shots[i]} /> : <span key={i} className="slot-empty" />,
             )}
           </motion.div>
@@ -800,15 +1014,63 @@ export function Booth({
     </>
   );
 
+  const inviteHead = (
+    <>
+      <h1 className="pb-plaque-title">{inviteTitle}</h1>
+      <div className="pb-plaque-sub">{inviteSub}</div>
+      {!isGuest && link.status !== "joining" && (
+        <div className="pb-code-row">
+          <div className="pb-code-plate" aria-label={`Booth code ${link.code}`}>
+            {link.code}
+          </div>
+          {copyButton}
+        </div>
+      )}
+      {isGuest && link.connected && (
+        <div className="pb-code-row">
+          <div className="pb-code-plate" aria-label={`Booth code ${link.code}`}>
+            {link.code}
+          </div>
+        </div>
+      )}
+    </>
+  );
+  const inviteFoot = (
+    <>
+      <p className="pb-invite-note">{inviteNote}</p>
+      {statusNode}
+      {joinForm}
+      <div className="pb-invite-cta">{enterCta}</div>
+    </>
+  );
+  /* two columns for the big 3D plaque: invite + join on the left, session setup on the right */
+  const inviteWideBody = (
+    <div className="pb-invite-cols">
+      <div className="pb-invite-main">
+        {inviteHead}
+        {inviteFoot}
+      </div>
+      <div className="pb-invite-side">{setupPanel}</div>
+    </div>
+  );
+  /* one column for the compact sheet and the no-WebGL fallback */
+  const inviteStackBody = (
+    <>
+      {inviteHead}
+      {setupPanel}
+      {inviteFoot}
+    </>
+  );
+
   /* ---- no 3D (WebGL off): one plain HTML booth with live feeds, red button and pairing ---- */
   if (fallback) {
     return (
-      <div className="pb-booth pb-booth-fallback">
+      <div className="pb-booth pb-booth-fallback" ref={fallbackScrollRef}>
         <div className="pb-fallback-scroll">
           <div className="pb-brass pb-interior-frame">
             <div className="pb-enamel pb-interior-body">
-              <div className="pb-interior-screens">
-                {[0, 1].map((i) => {
+              <div className={`pb-interior-screens n${livePeople}`} aria-label="Live camera wall">
+                {Array.from({ length: livePeople }, (_, i) => {
                   const slot = slots?.[i];
                   return (
                     <div key={i} className="pb-interior-screen">
@@ -817,11 +1079,14 @@ export function Booth({
                           <FeedView slot={slot} />
                         ) : (
                           <span className="pb-interior-nofeed">
-                            {loading ? "Waking up the camera…" : "No camera"}
+                            {loading ? "Waking up the camera…" : "No feed"}
                           </span>
                         )}
                       </div>
-                      <span className="pb-interior-cam">CAMERA {i + 1}</span>
+                      <span className="pb-interior-cam">
+                        {seatTitle(i)}
+                        {slot ? ` · ${slot.status}` : ""}
+                      </span>
                     </div>
                   );
                 })}
@@ -841,18 +1106,8 @@ export function Booth({
 
           {phase === "idle" && (
             <div className="pb-brass pb-invite-fallback">
-              <div className="pb-enamel">
-                <h1 className="pb-plaque-title">{inviteTitle}</h1>
-                <div className="pb-plaque-sub">{inviteSub}</div>
-                <div className="pb-code-row">
-                  <div className="pb-code-plate" aria-label={`Booth code ${link.code}`}>
-                    {link.code}
-                  </div>
-                  {copyButton}
-                </div>
-                <p className="pb-invite-note">{inviteNote}</p>
-                {statusNode}
-                {joinForm}
+              <div className="pb-enamel pb-invite-stack">
+                {inviteStackBody}
               </div>
             </div>
           )}
@@ -872,53 +1127,33 @@ export function Booth({
   /* ---- 3D stage: sparse HTML controls laid over their 3D counterparts ---- */
   return (
     <div className="pb-booth">
-      {phase === "idle" && (
+      {phase === "idle" && boothMode !== "interior" && (
         <>
           {plaque && !compactInvite && (
             <div className="pb-invite-wide" style={anchorStyle(anchors, "plaque", { pad: 1 })}>
-              <div className="pb-invite-inner">
-                <h1 className="pb-plaque-title">{inviteTitle}</h1>
-                <div className="pb-plaque-sub">{inviteSub}</div>
-                <div className="pb-code-row">
-                  <div className="pb-code-plate" aria-label={`Booth code ${link.code}`}>
-                    {link.code}
-                  </div>
-                  {copyButton}
-                </div>
-                <p className="pb-invite-note">{inviteNote}</p>
-                {statusNode}
-                {joinForm}
-                <div className="pb-invite-cta">{enterCta}</div>
-              </div>
+              <div className="pb-invite-inner">{inviteWideBody}</div>
             </div>
           )}
 
-          {plaque && compactInvite && (
-            <>
-              <div
-                className="pb-invite-compact"
-                style={{
-                  ...anchorStyle(anchors, "plaque", { pad: 1 }),
-                  fontSize: `${Math.max(12, Math.min(24, plaque.h * 0.135))}px`,
-                }}
-              >
-                <h1 className="pb-plaque-title">{inviteTitle}</h1>
-                <div className="pb-plaque-sub">{inviteSub}</div>
-                <div className="pb-code-plate pb-code-plate-compact" aria-label={`Booth code ${link.code}`}>
-                  {link.code}
-                </div>
-              </div>
-              <div
-                className="pb-booth-sheet"
-                style={{ top: `${Math.round(plaque.y + plaque.h + 14)}px` }}
-              >
-                {copyButton}
-                <p className="pb-invite-note">{inviteNote}</p>
-                {statusNode}
-                {joinForm}
-                {enterCta}
-              </div>
-            </>
+          {compactInvite && plaque && (
+            <div
+              className="pb-booth-sheet pb-setup-sheet"
+              style={{
+                top: `${Math.max(8, Math.round(plaque.y - 16))}px`,
+                maxHeight: `calc(100dvh - ${Math.max(8, Math.round(plaque.y - 16))}px - 10px)`,
+              }}
+            >
+              <div className="pb-invite-stack">{inviteStackBody}</div>
+            </div>
+          )}
+
+          {!plaque && (
+            <div
+              className="pb-booth-sheet pb-setup-sheet"
+              style={{ top: "12px", maxHeight: "calc(100dvh - 24px)" }}
+            >
+              <div className="pb-invite-stack">{inviteStackBody}</div>
+            </div>
           )}
         </>
       )}
@@ -927,7 +1162,7 @@ export function Booth({
         <>
           {screenOverlays}
 
-          {phase === "idle" && !link.connected && (
+          {phase === "idle" && (
             <button
               type="button"
               className="pb-btn-ghost pb-interior-back"
@@ -937,13 +1172,17 @@ export function Booth({
                 setBoothMode("invite");
               }}
             >
-              <Users size={14} strokeWidth={2.6} aria-hidden="true" />
-              PAIR WITH A PARTNER
+              <SlidersHorizontal size={14} strokeWidth={2.6} aria-hidden="true" />
+              SETUP &amp; INVITE
             </button>
           )}
 
           {anchors.feedNote && !dockMode && (
-            <div className="pb-feed-note pb-feed-note-anchored" style={anchorStyle(anchors, "feedNote")} role="status">
+            <div
+              className="pb-feed-note pb-feed-note-anchored"
+              style={anchorStyle(anchors, "feedNote", { pad: 4 })}
+              role="status"
+            >
               {feedNote}
             </div>
           )}
@@ -958,11 +1197,11 @@ export function Booth({
                 onClick={onGo}
                 aria-label={
                   waitingHost
-                    ? "Waiting for your partner to start"
+                    ? "Waiting for the host to start"
                     : canStart()
                       ? "Start the photo session"
                       : phase === "idle"
-                        ? "Waiting for cameras and partner"
+                        ? "Waiting for cameras to be ready"
                         : "Photo session in progress"
                 }
               >

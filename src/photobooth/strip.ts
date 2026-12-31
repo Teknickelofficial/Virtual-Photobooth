@@ -1,36 +1,36 @@
 /**
- * The photo strip: layout, compositing of the two camera feeds into one photo, paper rendering,
- * brush strokes / stickers drawn on the white paper, and export helpers.
+ * The photo strip: layout, compositing of participant feeds into one photo, the supplied
+ * photostrip templates, brush strokes / stickers drawn on the paper, and export helpers.
  *
- * Everything is expressed in "strip units": the strip is STRIP_W × STRIP_H (1200 × 2542).
- * Annotations (strokes, stickers) are stored in those units, so the same data renders the live
- * preview, the downloaded PNG and the shared link.
+ * Everything is expressed in strip units on a shared 1200 × 3600 canvas. Template slot rectangles,
+ * masks and date regions live in styles.ts and are converted into those units here.
  */
 import type { FeedSlot } from "./cameras";
+import {
+  CLASSIC_LAYOUT,
+  STRIP_H,
+  STRIP_W,
+  classicCellRect,
+  getStyle,
+  loadedImage,
+  slotRect,
+  type CanvasRect,
+  type StripStyle,
+} from "./styles";
 
+export { STRIP_W, STRIP_H, preloadStyleAssets, getStyle, slotRect } from "./styles";
+export type { StripStyle } from "./styles";
+
+/** Classic paper takes four photos; template styles drive their own counts via styles.ts. */
 export const PHOTO_COUNT = 4;
-export const PHOTO_W = 1080;
-export const PHOTO_H = 540;
+export const PHOTO_W = 1000;
+export const PHOTO_H = 1000;
 
-export const STRIP_W = 1200;
-export const STRIP_MARGIN = 56;
-export const CELL_W = STRIP_W - STRIP_MARGIN * 2; // 1088
-export const CELL_H = 544;
-export const CELL_GAP = 26;
-export const HEADER_H = 92;
-export const FOOTER_H = 196;
-export const STRIP_H =
-  HEADER_H + PHOTO_COUNT * CELL_H + (PHOTO_COUNT - 1) * CELL_GAP + FOOTER_H; // 2542
-
-export type Rect = { x: number; y: number; w: number; h: number };
-
-/** The photo cell at index i (0 = top). */
-export const cellRect = (i: number): Rect => ({
-  x: STRIP_MARGIN,
-  y: HEADER_H + i * (CELL_H + CELL_GAP),
-  w: CELL_W,
-  h: CELL_H,
-});
+export type Rect = CanvasRect;
+export const cellRect = classicCellRect;
+export const STRIP_MARGIN = CLASSIC_LAYOUT.margin;
+export const CELL_W = CLASSIC_LAYOUT.cellW;
+export const CELL_H = CLASSIC_LAYOUT.cellH;
 
 /* ------------------------------------------------------------------------------------------------
  * Annotations
@@ -63,14 +63,22 @@ export const STICKERS: { kind: StickerKind; name: string }[] = [
   { kind: "sparkle", name: "Sparkle" },
 ];
 
-export const BRUSH_SIZE = 26;
+export const BRUSH_SIZE = 28;
 export const STICKER_SIZE = 150;
 
-/** True when the point is on the strip's white paper (not on a photo, not off the strip). */
-export function isOnPaper(x: number, y: number): boolean {
+/** True when the point is on paper (not on a photo, not off the strip). */
+export function isOnPaper(x: number, y: number, styleId = "classic"): boolean {
   if (x < 6 || y < 6 || x > STRIP_W - 6 || y > STRIP_H - 6) return false;
-  for (let i = 0; i < PHOTO_COUNT; i++) {
-    const r = cellRect(i);
+  const style = getStyle(styleId);
+  if (style.classic) {
+    for (let i = 0; i < PHOTO_COUNT; i++) {
+      const r = cellRect(i);
+      if (x >= r.x - 3 && x <= r.x + r.w + 3 && y >= r.y - 3 && y <= r.y + r.h + 3) return false;
+    }
+    return true;
+  }
+  for (let i = 0; i < style.photoCount; i++) {
+    const r = slotRect(style, i);
     if (x >= r.x - 3 && x <= r.x + r.w + 3 && y >= r.y - 3 && y <= r.y + r.h + 3) return false;
   }
   return true;
@@ -88,7 +96,7 @@ function roundRectPath(
   h: number,
   r: number,
 ) {
-  const rr = Math.min(r, w / 2, h / 2);
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
   ctx.moveTo(x + rr, y);
   ctx.lineTo(x + w - rr, y);
@@ -163,39 +171,89 @@ function brandInkFor(fill: string) {
 function drawStripHeader(ctx: CanvasRenderingContext2D, ink: string) {
   ctx.fillStyle = ink;
   ctx.textBaseline = "alphabetic";
-  ctx.font = "700 48px Plaque, Georgia, 'Times New Roman', serif";
-  spacedText(ctx, "VIRTUAL PHOTOBOOTH", STRIP_W / 2, 62, 7);
+  ctx.font = "700 52px Plaque, Georgia, 'Times New Roman', serif";
+  spacedText(ctx, "VIRTUAL PHOTOBOOTH", STRIP_W / 2, 74, 8);
   ctx.save();
   ctx.globalAlpha = 0.72;
-  ornamentRule(ctx, 80, ink);
+  ornamentRule(ctx, 102, ink);
   ctx.restore();
 }
 
-function drawStripFooter(ctx: CanvasRenderingContext2D, ink: string) {
-  const fy = STRIP_H - FOOTER_H;
+function drawStripFooter(ctx: CanvasRenderingContext2D, ink: string, dateText?: string) {
+  const fy = STRIP_H - CLASSIC_LAYOUT.footer;
   ctx.save();
   ctx.globalAlpha = 0.72;
-  ornamentRule(ctx, fy + 30, ink);
+  ornamentRule(ctx, fy + (dateText ? 30 : 32), ink);
   ctx.restore();
   ctx.fillStyle = ink;
-  ctx.font = "700 46px Plaque, Georgia, 'Times New Roman', serif";
-  spacedText(ctx, "VIRTUAL", STRIP_W / 2, fy + 92, 12);
-  spacedText(ctx, "PHOTOBOOTH", STRIP_W / 2, fy + 142, 9);
-  ctx.font = "600 17px Label, 'Arial Narrow', Arial, sans-serif";
+  ctx.textBaseline = "alphabetic";
+  if (dateText) {
+    // dated Classic: the session date sits between the ornament rule and the wordmark
+    ctx.font = "700 32px Label, 'Arial Narrow', Arial, sans-serif";
+    spacedText(ctx, dateText, STRIP_W / 2, fy + 86, 4);
+  }
+  const shift = dateText ? 26 : 0;
+  ctx.font = "700 50px Plaque, Georgia, 'Times New Roman', serif";
+  spacedText(ctx, "VIRTUAL", STRIP_W / 2, fy + 104 + shift, 13);
+  spacedText(ctx, "PHOTOBOOTH", STRIP_W / 2, fy + 158 + shift - (dateText ? 4 : 0), 10);
+  ctx.font = "600 19px Label, 'Arial Narrow', Arial, sans-serif";
   ctx.globalAlpha = 0.6;
-  spacedText(ctx, "KEEP THIS STRIP FOREVER", STRIP_W / 2, fy + 174, 5);
+  spacedText(ctx, "KEEP THIS STRIP FOREVER", STRIP_W / 2, fy + 204 + (dateText ? 12 : 0), 6);
   ctx.globalAlpha = 1;
 }
 
+/** Cover-crop a canvas into a target rectangle. */
+function drawPhotoCover(ctx: CanvasRenderingContext2D, photo: HTMLCanvasElement, r: CanvasRect) {
+  const sw = photo.width;
+  const sh = photo.height;
+  if (!sw || !sh) return;
+  const scale = Math.max(r.w / sw, r.h / sh);
+  const cw = r.w / scale;
+  const ch = r.h / scale;
+  const sx = (sw - cw) / 2;
+  const sy = (sh - ch) / 2;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(photo, sx, sy, cw, ch, r.x, r.y, r.w, r.h);
+}
+
 /* ------------------------------------------------------------------------------------------------
- * Photo capture
+ * Photo capture — 1 full, 2 or 3 side by side, 4 in a 2 × 2 grid
  * ---------------------------------------------------------------------------------------------- */
 
+export function compositeCells(people: number): CanvasRect[] {
+  const n = Math.max(1, Math.min(4, Math.round(people)));
+  if (n === 1) return [{ x: 0, y: 0, w: PHOTO_W, h: PHOTO_H }];
+  if (n === 2) {
+    const w = PHOTO_W / 2;
+    return [
+      { x: 0, y: 0, w, h: PHOTO_H },
+      { x: w, y: 0, w, h: PHOTO_H },
+    ];
+  }
+  if (n === 3) {
+    const w = PHOTO_W / 3;
+    return [
+      { x: 0, y: 0, w, h: PHOTO_H },
+      { x: w, y: 0, w, h: PHOTO_H },
+      { x: w * 2, y: 0, w, h: PHOTO_H },
+    ];
+  }
+  const w = PHOTO_W / 2;
+  const h = PHOTO_H / 2;
+  return [
+    { x: 0, y: 0, w, h },
+    { x: w, y: 0, w, h },
+    { x: 0, y: h, w, h },
+    { x: w, y: h, w, h },
+  ];
+}
+
 /**
- * One photo from the two feeds: left camera fills the left half, right camera the right half,
- * edge to edge with no seam, gap or border between them.
+ * One photo from the active participant feeds: 1 fills the frame, 2–3 sit side by side, 4 form
+ * a 2 × 2 grid. There is no gap between cells — each feed is cover-cropped to its cell.
  */
-export function captureComposite(slots: [FeedSlot, FeedSlot]): HTMLCanvasElement {
+export function captureComposite(slots: FeedSlot[], people = slots.length): HTMLCanvasElement {
   const c = document.createElement("canvas");
   c.width = PHOTO_W;
   c.height = PHOTO_H;
@@ -203,12 +261,21 @@ export function captureComposite(slots: [FeedSlot, FeedSlot]): HTMLCanvasElement
   if (!ctx) return c;
   ctx.fillStyle = "#0c1111";
   ctx.fillRect(0, 0, PHOTO_W, PHOTO_H);
-  const half = PHOTO_W / 2;
-  slots[0].draw(ctx, 0, 0, half, PHOTO_H, true);
-  slots[1].draw(ctx, half, 0, half, PHOTO_H, true);
+  const active = slots.slice(0, Math.max(1, Math.min(4, people || slots.length)));
+  const cells = compositeCells(active.length || 1);
+  active.forEach((slot, i) => {
+    const r = cells[i];
+    if (!r) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.clip();
+    slot.draw(ctx, r.x, r.y, r.w, r.h, true);
+    ctx.restore();
+  });
   // one shared light wash over the whole frame so it reads as a single photograph
   const g = ctx.createLinearGradient(0, 0, 0, PHOTO_H);
-  g.addColorStop(0, "rgba(255,244,220,0.10)");
+  g.addColorStop(0, "rgba(255,244,220,0.09)");
   g.addColorStop(0.35, "rgba(255,255,255,0)");
   g.addColorStop(1, "rgba(0,0,0,0.14)");
   ctx.fillStyle = g;
@@ -216,14 +283,26 @@ export function captureComposite(slots: [FeedSlot, FeedSlot]): HTMLCanvasElement
   return c;
 }
 
-/** The plain paper that every strip starts from: photos, printed title and footer. */
-export function renderBaseStrip(photos: HTMLCanvasElement[]): HTMLCanvasElement {
+/* ------------------------------------------------------------------------------------------------
+ * Strip renderers
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Date metadata for rendered Classic canvases, so bucket-fill re-renders keep the date stamp. */
+const classicMeta = new WeakMap<HTMLCanvasElement, { dateStamp: boolean; date: Date }>();
+
+/** The plain Classic paper: photos, printed title and footer (plus the session date when asked). */
+function renderClassicPaper(
+  photos: HTMLCanvasElement[],
+  ink = "#2a2520",
+  dateStamp = false,
+  date?: Date,
+): HTMLCanvasElement {
   const c = document.createElement("canvas");
   c.width = STRIP_W;
   c.height = STRIP_H;
+  classicMeta.set(c, { dateStamp, date: date ?? new Date() });
   const ctx = c.getContext("2d");
   if (!ctx) return c;
-  const ink = "#2a2520";
 
   // paper
   const paper = ctx.createLinearGradient(0, 0, STRIP_W, STRIP_H);
@@ -239,10 +318,10 @@ export function renderBaseStrip(photos: HTMLCanvasElement[]): HTMLCanvasElement 
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 4294967296;
   };
-  for (let i = 0; i < 2600; i++) {
+  for (let i = 0; i < 4200; i++) {
     const x = rnd() * STRIP_W;
     const y = rnd() * STRIP_H;
-    const r = 0.6 + rnd() * 1.7;
+    const r = 0.6 + rnd() * 1.9;
     ctx.fillStyle =
       rnd() > 0.5
         ? `rgba(96,78,52,${0.02 + rnd() * 0.035})`
@@ -252,57 +331,169 @@ export function renderBaseStrip(photos: HTMLCanvasElement[]): HTMLCanvasElement 
     ctx.fill();
   }
 
-  // header
   drawStripHeader(ctx, ink);
 
-  // photos
   for (let i = 0; i < PHOTO_COUNT; i++) {
     const r = cellRect(i);
     const photo = photos[i];
     ctx.save();
-    roundRectPath(ctx, r.x, r.y, r.w, r.h, 10);
+    roundRectPath(ctx, r.x, r.y, r.w, r.h, 14);
     ctx.clip();
-    ctx.fillStyle = "#20282a";
-    ctx.fillRect(r.x, r.y, r.w, r.h);
     if (photo) {
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(photo, r.x, r.y, r.w, r.h);
+      drawPhotoCover(ctx, photo, r);
     } else {
-      // not shot yet: a quiet grey placeholder
       const g = ctx.createLinearGradient(r.x, r.y, r.x + r.w, r.y + r.h);
       g.addColorStop(0, "#5d6366");
       g.addColorStop(1, "#3e4447");
       ctx.fillStyle = g;
       ctx.fillRect(r.x, r.y, r.w, r.h);
       ctx.fillStyle = "rgba(255,255,255,0.14)";
-      ctx.font = "700 40px Plaque, Georgia, serif";
+      ctx.font = "700 64px Plaque, Georgia, serif";
       ctx.textAlign = "center";
-      ctx.fillText(String(i + 1), r.x + r.w / 2, r.y + r.h / 2 + 14);
+      ctx.fillText(String(i + 1), r.x + r.w / 2, r.y + r.h / 2 + 22);
     }
     // soft print sheen along the top edge
-    const sheen = ctx.createLinearGradient(0, r.y, 0, r.y + 70);
+    const sheen = ctx.createLinearGradient(0, r.y, 0, r.y + 90);
     sheen.addColorStop(0, "rgba(255,255,255,0.14)");
     sheen.addColorStop(1, "rgba(255,255,255,0)");
     ctx.fillStyle = sheen;
-    ctx.fillRect(r.x, r.y, r.w, 70);
+    ctx.fillRect(r.x, r.y, r.w, 90);
     ctx.restore();
     // hairline print border
     ctx.save();
-    roundRectPath(ctx, r.x, r.y, r.w, r.h, 10);
+    roundRectPath(ctx, r.x, r.y, r.w, r.h, 14);
     ctx.strokeStyle = "rgba(30,24,16,0.22)";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 4;
     ctx.stroke();
     ctx.restore();
   }
 
-  // footer wordmark
-  drawStripFooter(ctx, ink);
-
+  drawStripFooter(ctx, ink, dateStamp ? formatSessionDate(date ?? new Date()) : undefined);
   return c;
 }
 
-/** Recolor the strip paper while keeping the photos and printed Virtual Photobooth branding. */
-export function renderFrameFill(base: HTMLCanvasElement, fill: string): HTMLCanvasElement {
+export function formatSessionDate(date: Date): string {
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const yy = String(date.getFullYear()).slice(-2);
+  return `${mm}/${dd}/${yy}`;
+}
+
+function drawDateStamp(ctx: CanvasRenderingContext2D, style: StripStyle, date: Date) {
+  const d = style.date;
+  if (!d) return;
+  const sx = STRIP_W / 591;
+  const sy = STRIP_H / 1772;
+  const cx = (d.x + d.w / 2) * sx;
+  const cy = (d.y + d.h / 2) * sy;
+  const maxW = d.w * sx;
+  const baseSize = d.size * sx;
+  const text = formatSessionDate(date);
+  ctx.save();
+  ctx.fillStyle = d.color;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  // shrink to fit the designed date area (never spill over the artwork)
+  let size = baseSize;
+  const font = (px: number) => `${d.weight} ${px}px ${d.family}`;
+  ctx.font = font(size);
+  const spacing = (d.letterSpacing ?? 0) * sx;
+  const widthOf = () => ctx.measureText(text).width + spacing * Math.max(0, text.length - 1);
+  let w = widthOf();
+  if (w > maxW) {
+    size = Math.max(12, size * (maxW / w));
+    ctx.font = font(size);
+    w = widthOf();
+  }
+  if (spacing > 0) {
+    const chars = Array.from(text);
+    const total = chars.reduce((a, ch) => a + ctx.measureText(ch).width, 0) + spacing * (chars.length - 1);
+    let x = cx - total / 2;
+    ctx.textAlign = "left";
+    for (const ch of chars) {
+      ctx.fillText(ch, x, cy);
+      x += ctx.measureText(ch).width + spacing;
+    }
+  } else {
+    ctx.fillText(text, cx, cy);
+  }
+  ctx.restore();
+}
+
+function renderTemplateStrip(
+  photos: HTMLCanvasElement[],
+  style: StripStyle,
+  dateStamp: boolean,
+  date: Date,
+): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = STRIP_W;
+  c.height = STRIP_H;
+  const ctx = c.getContext("2d");
+  if (!ctx) return c;
+  ctx.fillStyle = "#141416";
+  ctx.fillRect(0, 0, STRIP_W, STRIP_H);
+
+  const plateUrl = dateStamp ? style.datedPlate : style.undatedPlate;
+  const fgUrl = dateStamp ? style.datedForeground : style.undatedForeground;
+  const plate = loadedImage(plateUrl);
+  if (plate) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(plate, 0, 0, STRIP_W, STRIP_H);
+  }
+
+  for (let i = 0; i < style.photoCount; i++) {
+    const r = slotRect(style, i);
+    const def = style.slots[i];
+    const radius = (def?.r ?? 0) * (STRIP_W / 591);
+    const photo = photos[i];
+    ctx.save();
+    roundRectPath(ctx, r.x, r.y, r.w, r.h, radius);
+    ctx.clip();
+    if (photo) {
+      drawPhotoCover(ctx, photo, r);
+    } else {
+      const g = ctx.createLinearGradient(r.x, r.y, r.x + r.w, r.y + r.h);
+      g.addColorStop(0, "#4f5f63");
+      g.addColorStop(1, "#2f393c");
+      ctx.fillStyle = g;
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+    }
+    ctx.restore();
+  }
+
+  // Transparent artwork overlay: everything outside the photo masks plus any decorative objects
+  // that sit in front of the windows (clappers, stickers, bows, ornaments…).
+  const fg = loadedImage(fgUrl);
+  if (fg) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(fg, 0, 0, STRIP_W, STRIP_H);
+  }
+
+  if (dateStamp && style.date) drawDateStamp(ctx, style, date);
+  return c;
+}
+
+export type BaseStripOptions = {
+  styleId?: string;
+  dateStamp?: boolean;
+  date?: Date;
+};
+
+/** The plain strip that every creation starts from: photos, artwork/paper, printed title and date. */
+export function renderBaseStrip(photos: HTMLCanvasElement[], options: BaseStripOptions = {}): HTMLCanvasElement {
+  const style = getStyle(options.styleId);
+  const date = options.date ?? new Date();
+  if (style.classic) return renderClassicPaper(photos, undefined, options.dateStamp === true, date);
+  return renderTemplateStrip(photos, style, options.dateStamp === true, date);
+}
+
+/** Recolor Classic paper while keeping the photos and Virtual Photobooth branding. Classic only. */
+export function renderFrameFill(base: HTMLCanvasElement, fill: string, styleId = "classic"): HTMLCanvasElement {
+  const style = getStyle(styleId);
+  if (!style.classic) return base;
   const c = document.createElement("canvas");
   c.width = STRIP_W;
   c.height = STRIP_H;
@@ -310,25 +501,21 @@ export function renderFrameFill(base: HTMLCanvasElement, fill: string): HTMLCanv
   if (!ctx) return c;
   ctx.fillStyle = fill;
   ctx.fillRect(0, 0, STRIP_W, STRIP_H);
-
   for (let i = 0; i < PHOTO_COUNT; i++) {
     const r = cellRect(i);
     ctx.save();
-    roundRectPath(ctx, r.x, r.y, r.w, r.h, 10);
+    roundRectPath(ctx, r.x, r.y, r.w, r.h, 14);
     ctx.clip();
     ctx.drawImage(base, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
     ctx.restore();
   }
-
   const ink = brandInkFor(fill);
+  const meta = classicMeta.get(base);
   drawStripHeader(ctx, ink);
-  drawStripFooter(ctx, ink);
+  drawStripFooter(ctx, ink, meta?.dateStamp ? formatSessionDate(meta.date) : undefined);
+  classicMeta.set(c, meta ?? { dateStamp: false, date: new Date() });
   return c;
 }
-
-/* ------------------------------------------------------------------------------------------------
- * Stickers
- * ---------------------------------------------------------------------------------------------- */
 
 function stickerShadow(ctx: CanvasRenderingContext2D) {
   ctx.shadowColor = "rgba(25, 15, 5, 0.45)";
@@ -622,24 +809,18 @@ export function drawAnnotations(ctx: CanvasRenderingContext2D, a: Annotations) {
  * ---------------------------------------------------------------------------------------------- */
 
 /** The full-resolution finished strip: base paper + every stroke and sticker. */
-export function renderFinishedStrip(
-  base: HTMLCanvasElement,
-  annotations: Annotations,
-): HTMLCanvasElement {
+export function renderFinishedStrip(base: HTMLCanvasElement, annotations: Annotations): HTMLCanvasElement {
   const c = document.createElement("canvas");
   c.width = STRIP_W;
   c.height = STRIP_H;
   const ctx = c.getContext("2d");
   if (!ctx) return c;
-  ctx.drawImage(base, 0, 0);
+  ctx.drawImage(base, 0, 0, STRIP_W, STRIP_H);
   drawAnnotations(ctx, annotations);
   return c;
 }
 
-/**
- * Decode a strip image (JPEG data URL: a partner's result, a shared link or a saved gallery
- * thumbnail) back into a full-size 1200 × 2542 canvas.
- */
+/** Decode a strip image (partner result, shared link or saved gallery copy) into a 1200 × 3600 canvas. */
 export function loadStripImage(dataUrl: string): Promise<HTMLCanvasElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -655,7 +836,7 @@ export function loadStripImage(dataUrl: string): Promise<HTMLCanvasElement> {
       }
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.fillStyle = "#f6f2e9";
+      ctx.fillStyle = "#141416";
       ctx.fillRect(0, 0, STRIP_W, STRIP_H);
       ctx.drawImage(img, 0, 0, STRIP_W, STRIP_H);
       resolve(c);
@@ -675,14 +856,16 @@ export function stripToJpegDataUrl(canvas: HTMLCanvasElement, maxW = 720, qualit
   if (!ctx) return canvas.toDataURL("image/jpeg", quality);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = "#141416";
+  ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(canvas, 0, 0, c.width, c.height);
   return c.toDataURL("image/jpeg", quality);
 }
 
 export const dataUrlPayload = (url: string) => url.slice(url.indexOf(",") + 1);
 export const payloadToDataUrl = (payload: string) => `data:image/jpeg;base64,${payload}`;
+export const payloadToImageDataUrl = (payload: string) => (payload.startsWith("data:") ? payload : `data:image/jpeg;base64,${payload}`);
 
-/** base64 ↔ base64url for ASCII payloads (a JPEG data URL's base64). */
 export function b64ToUrl(b64: string) {
   return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
@@ -724,12 +907,13 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-const GALLERY_KEY = "vpb.gallery.v1";
+const GALLERY_KEY = "vpb.gallery.v2";
+const LEGACY_GALLERY_KEY = "vpb.gallery.v1";
 
 /** Strips saved on this device, newest first. */
 export function loadGallery(): string[] {
   try {
-    const raw = localStorage.getItem(GALLERY_KEY);
+    const raw = localStorage.getItem(GALLERY_KEY) ?? localStorage.getItem(LEGACY_GALLERY_KEY);
     const arr: unknown = raw ? JSON.parse(raw) : [];
     return Array.isArray(arr)
       ? arr.filter((x): x is string => typeof x === "string").slice(0, 6)
@@ -746,6 +930,23 @@ export function saveToGallery(dataUrl: string): boolean {
     localStorage.setItem(GALLERY_KEY, JSON.stringify(next));
     return true;
   } catch {
-    return false;
+    // A 720 × 2160 JPEG can be large; retry with a smaller copy before giving up.
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 360;
+      canvas.height = 1080;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return false;
+      const img = new Image();
+      img.src = dataUrl;
+      if (!img.complete) return false;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const tiny = canvas.toDataURL("image/jpeg", 0.7);
+      const next = [tiny, ...loadGallery()].slice(0, 6);
+      localStorage.setItem(GALLERY_KEY, JSON.stringify(next));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

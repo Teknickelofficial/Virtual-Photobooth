@@ -14,8 +14,9 @@ const OUTER_W = 2.42;
 const OUTER_H = 1.5;
 const BORDER = 0.37;
 const CENTER_Y = 0.12;
-const STRIP_W = 0.86;
-const STRIP_LEN = STRIP_W * (2542 / 1200);
+const STRIP_W = 0.74;
+// shared strip canvas is 1200×3600 → the paper is much longer than the old 2.1:1 layout
+const STRIP_LEN = STRIP_W * 3;
 const ROWS = 110;
 const COLS = 6;
 const FRONT_CLEAR = 0.3;
@@ -227,12 +228,13 @@ export function buildDispense(ctx: SetContext): StageSet {
     stripGeo.computeBoundingSphere();
   };
 
+  // taller framing so the full 1:3 strip hanging out of the slot stays in view on every aspect
   const camera = (aspect: number): CameraSpec =>
     fitCamera(aspect, {
-      width: 2.95,
-      height: 2.42,
-      center: [0, -0.12, 0.2],
-      target: [0, -0.13, 0.2],
+      width: 2.98,
+      height: 3.02,
+      center: [0, -0.26, 0.2],
+      target: [0, -0.26, 0.2],
       fov: 32,
       pad: 0.035,
     });
@@ -241,7 +243,7 @@ export function buildDispense(ctx: SetContext): StageSet {
     group,
     anchors: {
       slot: box(-OUTER_W / 2, OUTER_W / 2, CENTER_Y - OUTER_H / 2, CENTER_Y + OUTER_H / 2, -0.1, 0.45),
-      stripHit: box(-0.52, 0.52, -1.12, 0.12, 0.24, 0.72),
+      stripHit: box(-STRIP_W / 2 - 0.08, STRIP_W / 2 + 0.08, -1.46, 0.14, 0.2, 0.74),
     },
     camera,
     setStripTexture: (tex: THREE.Texture) => {

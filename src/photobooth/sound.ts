@@ -1,20 +1,36 @@
 /**
  * Photobooth sound effects, all synthesized with WebAudio — there are no audio files.
- * Nothing is synthesized until `unlock()` has been called from a user gesture, and every
- * effect is a no-op while muted.
+ *
+ * Every visit starts with sound ON (there is no persisted mute). The audio graph is only created
+ * after the first user gesture (`unlock()`), which the app wires to the first pointer/key event.
+ * The master chain adds a warm analog character: gentle band-limiting, tape-style saturation,
+ * a short room slap and a compressor before the output gain.
  */
 
-const MUTE_KEY = "vpb.muted";
+const LEGACY_MUTE_KEY = "vpb.muted";
 let ctx: AudioContext | null = null;
+let bus: GainNode | null = null;
 let master: GainNode | null = null;
-let muted = (() => {
-  try {
-    return localStorage.getItem(MUTE_KEY) === "1";
-  } catch {
-    return false;
-  }
-})();
+let muted = false;
 let unlocked = false;
+
+try {
+  // older builds persisted a mute choice; every visit now starts with sound enabled
+  localStorage.removeItem(LEGACY_MUTE_KEY);
+} catch {
+  /* storage unavailable */
+}
+
+function saturationCurve(amount = 1.7): Float32Array<ArrayBuffer> {
+  const n = 1024;
+  const curve = new Float32Array(new ArrayBuffer(n * 4));
+  const k = Math.tanh(amount);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    curve[i] = Math.tanh(amount * x) / k;
+  }
+  return curve;
+}
 
 function audio(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -25,8 +41,50 @@ function audio(): AudioContext | null {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Ctor) return null;
       ctx = new Ctor();
+
+      // input bus → highpass → lowpass (warm top roll-off) → soft saturation → glue compressor
+      bus = ctx.createGain();
+      bus.gain.value = 0.9;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 75;
+      hp.Q.value = 0.5;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 5200;
+      lp.Q.value = 0.4;
+
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = saturationCurve(1.7);
+      shaper.oversample = "2x";
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -20;
+      comp.knee.value = 18;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.18;
+
+      // a tiny tape/room slap so everything sits in the same booth
+      const slap = ctx.createDelay(0.12);
+      slap.delayTime.value = 0.034;
+      const feedback = ctx.createGain();
+      feedback.gain.value = 0.14;
+      const wet = ctx.createGain();
+      wet.gain.value = 0.16;
+      const dry = ctx.createGain();
+      dry.gain.value = 1;
+
       master = ctx.createGain();
       master.gain.value = muted ? 0 : 0.9;
+
+      bus.connect(hp).connect(lp).connect(shaper).connect(comp);
+      comp.connect(dry).connect(master);
+      comp.connect(slap);
+      slap.connect(feedback).connect(slap);
+      slap.connect(wet).connect(master);
       master.connect(ctx.destination);
     }
     return ctx;
@@ -35,7 +93,7 @@ function audio(): AudioContext | null {
   }
 }
 
-const armed = () => unlocked && !muted && audio() !== null;
+const armed = () => unlocked && !muted && audio() !== null && bus !== null;
 
 type ToneOpts = {
   /** seconds from now */
@@ -44,21 +102,24 @@ type ToneOpts = {
   gain?: number;
   /** glide to this frequency across the note */
   to?: number;
+  /** add a second oscillator an octave-ish above for a reedier analog tone */
+  detune?: number;
 };
 
 function tone(freq: number, dur: number, o: ToneOpts = {}) {
   const ac = audio();
-  if (!ac || !master) return;
+  if (!ac || !bus) return;
   const t = ac.currentTime + (o.at ?? 0);
   const osc = ac.createOscillator();
   const g = ac.createGain();
   osc.type = o.type ?? "sine";
   osc.frequency.setValueAtTime(freq, t);
+  if (o.detune) osc.detune.setValueAtTime(o.detune, t);
   if (o.to) osc.frequency.exponentialRampToValueAtTime(Math.max(1, o.to), t + dur);
   g.gain.setValueAtTime(1e-4, t);
   g.gain.exponentialRampToValueAtTime(o.gain ?? 0.12, t + 0.006);
   g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
-  osc.connect(g).connect(master);
+  osc.connect(g).connect(bus);
   osc.start(t);
   osc.stop(t + dur + 0.03);
 }
@@ -78,7 +139,7 @@ type NoiseOpts = {
 
 function noise(o: NoiseOpts) {
   const ac = audio();
-  if (!ac || !master) return;
+  if (!ac || !bus) return;
   const at = o.at ?? 0;
   const attack = o.attack ?? 0.012;
   const release = o.release ?? 0.06;
@@ -100,9 +161,15 @@ function noise(o: NoiseOpts) {
   g.gain.exponentialRampToValueAtTime(peak, t + attack);
   g.gain.setValueAtTime(peak, t + attack + o.dur);
   g.gain.exponentialRampToValueAtTime(1e-4, t + attack + o.dur + release);
-  src.connect(filter).connect(g).connect(master);
+  src.connect(filter).connect(g).connect(bus);
   src.start(t);
   src.stop(t + len + 0.03);
+}
+
+/** A tiny solenoid/relay "tk" used by mechanical controls. */
+function relay(at: number, gain = 0.1) {
+  noise({ at, dur: 0.012, type: "bandpass", freq: 2600, q: 2.2, gain, release: 0.025 });
+  tone(210, 0.035, { at, type: "square", gain: gain * 0.35, to: 120 });
 }
 
 export const sfx = {
@@ -113,23 +180,48 @@ export const sfx = {
     if (ac && ac.state === "suspended") void ac.resume();
   },
 
+  /** Optional per-visit mute (never persisted). */
   setMuted(m: boolean) {
     muted = m;
-    try {
-      localStorage.setItem(MUTE_KEY, m ? "1" : "0");
-    } catch {
-      /* storage unavailable: the choice just won't persist */
+    if (master && ctx) {
+      const t = ctx.currentTime;
+      master.gain.cancelScheduledValues(t);
+      master.gain.setTargetAtTime(m ? 0 : 0.9, t, 0.015);
     }
-    if (master) master.gain.value = m ? 0 : 0.9;
   },
 
   isMuted: () => muted,
+  isUnlocked: () => unlocked,
 
-  /** Small click for plaques and buttons. */
+  /** Small mechanical click for plaques and buttons. */
   click() {
+    relay(0, 0.085);
+    tone(520, 0.045, { type: "triangle", gain: 0.055, to: 330 });
+  },
+
+  /** A rotary dial detent for changing a setting. */
+  dial() {
     if (!armed()) return;
-    noise({ dur: 0.014, type: "highpass", freq: 2400, gain: 0.22, release: 0.02 });
-    tone(340, 0.05, { gain: 0.06, to: 200 });
+    relay(0, 0.07);
+    tone(880, 0.03, { type: "triangle", gain: 0.05, to: 700 });
+    noise({ at: 0.02, dur: 0.018, type: "bandpass", freq: 1800, q: 2, gain: 0.06, release: 0.03 });
+  },
+
+  /** Toggle switch: two little detents. */
+  toggle() {
+    if (!armed()) return;
+    relay(0, 0.075);
+    relay(0.055, 0.06);
+  },
+
+  /** The heavy launch lever / dome: a deep clunk, spring and warm confirmation. */
+  lever() {
+    if (!armed()) return;
+    relay(0, 0.12);
+    tone(120, 0.18, { type: "triangle", gain: 0.22, to: 62 });
+    noise({ at: 0.01, dur: 0.06, type: "lowpass", freq: 520, gain: 0.16, release: 0.05 });
+    tone(392, 0.22, { at: 0.07, type: "triangle", gain: 0.07 });
+    tone(587, 0.3, { at: 0.13, type: "triangle", gain: 0.06 });
   },
 
   /** The heavy red curtain sliding open on its brass rail. */
@@ -147,10 +239,11 @@ export const sfx = {
     }
   },
 
-  /** Scene-change swoosh. */
+  /** Scene-change swoosh with a hint of tape hiss. */
   whoosh() {
     if (!armed()) return;
     noise({ dur: 0.5, type: "bandpass", freq: 260, freqTo: 1700, q: 0.9, gain: 0.12, attack: 0.16, release: 0.32 });
+    noise({ dur: 0.22, type: "highpass", freq: 3200, gain: 0.025, attack: 0.04, release: 0.18 });
   },
 
   /** A footstep on the booth floor. */
@@ -166,8 +259,11 @@ export const sfx = {
     if (last) {
       tone(1040, 0.28, { type: "triangle", gain: 0.13 });
       tone(1560, 0.2, { at: 0.01, gain: 0.04 });
+      relay(0, 0.05);
     } else {
       tone(660, 0.13, { type: "triangle", gain: 0.11 });
+      // clockwork escapement
+      noise({ dur: 0.016, type: "bandpass", freq: 2200, q: 2, gain: 0.055, release: 0.02 });
     }
   },
 
@@ -178,12 +274,16 @@ export const sfx = {
     noise({ at: 0.055, dur: 0.03, type: "bandpass", freq: 1700, q: 1.2, gain: 0.3, release: 0.03 });
     tone(175, 0.09, { at: 0.01, gain: 0.17, to: 88 });
     noise({ at: 0.012, dur: 0.07, type: "bandpass", freq: 900, gain: 0.1, release: 0.05 });
+    // film advance ratchet
+    for (let i = 0; i < 4; i++) {
+      noise({ at: 0.11 + i * 0.032, dur: 0.01, type: "bandpass", freq: 2500, q: 2.4, gain: 0.05, release: 0.015 });
+    }
   },
 
   /** Stepper-motor whir as the strip is fed out of the slot. Returns a stop() for early abort. */
   printer(dur: number) {
     const ac = armed() ? audio() : null;
-    if (!ac || !master) return () => {};
+    if (!ac || !bus) return () => {};
     const t0 = ac.currentTime;
     const end = t0 + dur;
 
@@ -199,7 +299,7 @@ export const sfx = {
     const lp = ac.createBiquadFilter();
     lp.type = "lowpass";
     lp.frequency.value = 420;
-    osc.connect(lp).connect(og).connect(master);
+    osc.connect(lp).connect(og).connect(bus);
 
     const len = Math.ceil(ac.sampleRate * (dur + 0.1));
     const buf = ac.createBuffer(1, len, ac.sampleRate);
@@ -216,7 +316,7 @@ export const sfx = {
     ng.gain.exponentialRampToValueAtTime(0.03, t0 + 0.08);
     ng.gain.setValueAtTime(0.03, end - 0.12);
     ng.gain.exponentialRampToValueAtTime(1e-4, end);
-    src.connect(bp).connect(ng).connect(master);
+    src.connect(bp).connect(ng).connect(bus);
 
     osc.start(t0);
     osc.stop(end + 0.05);
@@ -258,25 +358,38 @@ export const sfx = {
     noise({ dur: 0.2, type: "bandpass", freq: 1700, freqTo: 2300, q: 0.6, gain: 0.05, attack: 0.05, release: 0.1 });
   },
 
+  /** Bucket-fill glug: a bubbly downward sweep. */
+  fill() {
+    if (!armed()) return;
+    tone(320, 0.2, { type: "sine", gain: 0.13, to: 130 });
+    tone(480, 0.14, { at: 0.05, type: "triangle", gain: 0.06, to: 220 });
+    noise({ at: 0.03, dur: 0.16, type: "bandpass", freq: 900, freqTo: 420, q: 1.1, gain: 0.06, attack: 0.03, release: 0.1 });
+  },
+
   /** A sticker pressed onto the strip. */
   pluck() {
     if (!armed()) return;
     tone(740, 0.09, { type: "triangle", gain: 0.1 });
     tone(1110, 0.06, { at: 0.035, gain: 0.06 });
+    noise({ at: 0, dur: 0.015, type: "bandpass", freq: 2600, q: 2, gain: 0.05, release: 0.02 });
   },
 
-  /** Happy little arpeggio when the strip is finished. */
+  /** Warm analog arpeggio when the strip is finished. */
   chime() {
     if (!armed()) return;
     const notes = [784, 988, 1175, 1568];
-    notes.forEach((f, i) => tone(f, 0.34, { at: i * 0.095, type: "triangle", gain: 0.085 }));
-    tone(392, 0.6, { gain: 0.04 });
+    notes.forEach((f, i) => {
+      tone(f, 0.36, { at: i * 0.095, type: "triangle", gain: 0.085 });
+      tone(f * 2, 0.18, { at: i * 0.095, type: "sine", gain: 0.025 });
+    });
+    tone(392, 0.62, { gain: 0.04 });
   },
 
-  /** Something isn't possible yet. */
+  /** Something isn't possible yet: a polite two-tone brass buzz. */
   error() {
     if (!armed()) return;
     tone(170, 0.12, { type: "sawtooth", gain: 0.045 });
     tone(130, 0.16, { at: 0.1, type: "sawtooth", gain: 0.045 });
+    relay(0, 0.05);
   },
 };
