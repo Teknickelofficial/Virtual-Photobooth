@@ -48,6 +48,60 @@ function saveBlob(blob: Blob, name: string) {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+type Pt2 = { x: number; y: number };
+type Rect2 = { x: number; y: number; w: number; h: number };
+
+/** Gaussian elimination with partial pivoting for a small dense linear system. */
+function solveLinear(A: number[][], b: number[]): number[] | null {
+  const n = b.length;
+  const m = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < n; col++) {
+    let piv = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(m[r][col]) > Math.abs(m[piv][col])) piv = r;
+    }
+    if (Math.abs(m[piv][col]) < 1e-9) return null;
+    [m[col], m[piv]] = [m[piv], m[col]];
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const f = m[r][col] / m[col][col];
+      if (f === 0) continue;
+      for (let c = col; c <= n; c++) m[r][c] -= f * m[col][c];
+    }
+  }
+  return m.map((row, i) => row[n] / row[i]);
+}
+
+/**
+ * CSS matrix3d that maps an element laid out as `rect` (local origin at its top-left) onto the
+ * projected quad [TL, TR, BR, BL] (same coordinate space as the rect). Lets the crisp HTML strip
+ * cover the perspective-projected 3D strip plane pixel-for-pixel.
+ */
+function quadMatrix3d(rect: Rect2, quad: [Pt2, Pt2, Pt2, Pt2]): string | undefined {
+  const src: Pt2[] = [
+    { x: 0, y: 0 },
+    { x: rect.w, y: 0 },
+    { x: rect.w, y: rect.h },
+    { x: 0, y: rect.h },
+  ];
+  const A: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const { x, y } = src[i];
+    const u = quad[i].x - rect.x;
+    const v = quad[i].y - rect.y;
+    A.push([x, y, 1, 0, 0, 0, -x * u, -y * u]);
+    b.push(u);
+    A.push([0, 0, 0, x, y, 1, -x * v, -y * v]);
+    b.push(v);
+  }
+  const h = solveLinear(A, b);
+  if (!h) return undefined;
+  const f = (n: number) => (Math.abs(n) < 1e-12 ? 0 : Number(n.toFixed(9)));
+  // column-major matrix3d; h[6], h[7] are the projective (w) terms
+  return `matrix3d(${f(h[0])}, ${f(h[3])}, 0, ${f(h[6])}, ${f(h[1])}, ${f(h[4])}, 0, ${f(h[7])}, 0, 0, 1, 0, ${f(h[2])}, ${f(h[5])}, 0, 1)`;
+}
+
 /**
  * Scene 5 — "Your photo strip is ready". The 3D stage shows the finished strip on a brass-framed
  * black enamel plaque with the share / download panel on its right. This component overlays the
@@ -200,13 +254,43 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
     if (engine && hasAnchors) engine.setReadyCompact(!wide);
   }, [engine, hasAnchors, wide]);
 
-  /* which picture sits in the HTML strip slot (compact + fallback layouts) */
+  /* which picture sits in the HTML strip slot (plaque overlay, compact dock + fallback) */
   const stripPicture = activeCanvas ? (
     <ReadyCanvas source={activeCanvas} />
   ) : activeUrl ? (
     <img src={activeUrl} alt="Finished photo strip" />
   ) : null;
 
+  /* crisp HTML strip drawn over the 3D plaque's strip plane (wide + compact anchored layouts).
+     The 3D mesh is only an unlit backing on the engine's clean layer; this canvas is mapped onto
+     the plane's projected quad so it sits exactly on the plaque and is never touched by bloom,
+     tone mapping or any other WebGL post-processing. */
+  const stripRect = anchors.strip;
+  let stripOverlayStyle: CSSProperties | undefined;
+  if (stripRect && stripRect.w > 1 && stripRect.h > 1) {
+    const tl = anchors.stripTL;
+    const tr = anchors.stripTR;
+    const br = anchors.stripBR;
+    const bl = anchors.stripBL;
+    if (tl && tr && br && bl) {
+      const m = quadMatrix3d(stripRect, [tl, tr, br, bl]);
+      stripOverlayStyle = {
+        left: `${stripRect.x}px`,
+        top: `${stripRect.y}px`,
+        width: `${stripRect.w}px`,
+        height: `${stripRect.h}px`,
+        ...(m ? { transform: m } : null),
+      };
+    }
+  }
+  const stripOverlay =
+    stripOverlayStyle && stripPicture ? (
+      <div className="pb-ready-strip-3d" style={stripOverlayStyle} aria-hidden="true">
+        {stripPicture}
+      </div>
+    ) : null;
+
+  (window as unknown as { __dbgReady?: unknown }).__dbgReady = { local: !!local, activeCanvas: !!activeCanvas, pic: !!stripPicture, overlay: !!stripOverlay, rect: stripRect, style: stripOverlayStyle, keys: Object.keys(anchors), tl: !!anchors.stripTL, tr: !!anchors.stripTR, br: !!anchors.stripBR, bl: !!anchors.stripBL };
   const galleryNode = gallery.length > 0 && (
     <>
       <div className="pb-gallery-label">YOUR VIRTUAL GALLERY · SAVED ON THIS DEVICE</div>
@@ -297,6 +381,7 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
 
     return (
       <div className="pb-ready pb-ready-wide">
+        {stripOverlay}
         <div
           className="pb-ready-heading"
           style={{ ...anchorStyle(anchors, "heading"), fontSize: `${headingFont.toFixed(1)}px` }}
@@ -355,6 +440,7 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
   if (hasAnchors) {
     return (
       <div className="pb-ready pb-ready-compact">
+        {stripOverlay}
         <div
           className="pb-ready-kicker"
           style={{

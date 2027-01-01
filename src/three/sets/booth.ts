@@ -5,6 +5,7 @@ import {
   buildPlaque,
   fitCamera,
   lerpCamera,
+  markClean,
   mirrorResolution,
   tiledMaterial,
   type CameraAnim,
@@ -285,7 +286,6 @@ export function buildBoothInterior(ctx: SetContext): StageSet {
     frame: THREE.Mesh;
     bezel: THREE.Mesh;
     display: THREE.Mesh;
-    glass: THREE.Mesh;
   };
   const screens: ScreenRig[] = [];
   for (let i = 0; i < 4; i++) {
@@ -303,20 +303,17 @@ export function buildBoothInterior(ctx: SetContext): StageSet {
     screen.add(bezel);
 
     const standby = makeStandbyTexture(`CAMERA ${i + 1} · STANDBY`);
-    const displayMat = new THREE.MeshBasicMaterial({ map: standby, toneMapped: true });
+    // bare unlit LCD: no glass sheet, no lighting, and drawn in the engine's clean pass so the feed
+    // pixels reach the canvas without bloom, motion blur, GTAO or ACES tone mapping
+    const displayMat = new THREE.MeshBasicMaterial({ map: standby, toneMapped: false });
     const display = new THREE.Mesh(new THREE.PlaneGeometry(1, 9 / 16), displayMat);
     display.position.z = 0.046;
     display.userData.feedIndex = i;
     display.userData.standby = standby;
+    markClean(display);
     screen.add(display);
 
-    // glossy glass sheet over the LCD: picks up the room environment and lamps
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(1, 9 / 16), mats.glass.clone());
-    glass.position.z = 0.058;
-    glass.renderOrder = 3;
-    screen.add(glass);
-
-    screens.push({ group: screen, frame, bezel, display, glass });
+    screens.push({ group: screen, frame, bezel, display });
   }
 
   // ---- engraved plaque above the counter (clear of the screen wall) ---------------------------
@@ -364,8 +361,6 @@ export function buildBoothInterior(ctx: SetContext): StageSet {
       rig.bezel.geometry = roundedBox(w + FRAME_PAD * 2 - 0.02, h + FRAME_PAD * 2 - 0.02, 0.07, 0.045, 4);
       rig.display.geometry.dispose();
       rig.display.geometry = new THREE.PlaneGeometry(w, h);
-      rig.glass.geometry.dispose();
-      rig.glass.geometry = new THREE.PlaneGeometry(w - 0.02, h - 0.02);
       screenAnchorBoxes[i].copy(box(l.x - w / 2, l.x + w / 2, l.y - h / 2, l.y + h / 2, SCREEN_ANCHOR_DEPTH.min, SCREEN_ANCHOR_DEPTH.max));
     }
   }

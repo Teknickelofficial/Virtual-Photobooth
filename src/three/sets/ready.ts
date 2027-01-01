@@ -5,6 +5,7 @@ import {
   buildPlaque,
   fitCamera,
   labelPlane,
+  markClean,
   tiledMaterial,
   type CameraSpec,
   type SetContext,
@@ -167,16 +168,19 @@ export function buildReady(ctx: SetContext): StageSet {
   backing.castShadow = true;
   group.add(backing);
 
-  const stripMat = new THREE.MeshPhysicalMaterial({
+  // Unlit paper backing: the crisp strip the visitor sees is the HTML canvas overlay in Ready.tsx,
+  // mapped onto this plane's projected quad; the 3D mesh only backs it (and is itself drawn in the
+  // engine's clean pass without bloom / tone mapping, so it can never show a haze either).
+  const stripMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color("#ffffff"),
-    roughness: 0.58,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.3,
-    envMapIntensity: 0.65,
+    toneMapped: false,
   });
+  const STRIP_Z = EZ + 0.032;
   const stripMesh = new THREE.Mesh(new THREE.PlaneGeometry(STRIP_W, STRIP_H), stripMat);
-  stripMesh.position.set(stripCx, stripCy, EZ + 0.032);
-  stripMesh.castShadow = true;
+  stripMesh.position.set(stripCx, stripCy, STRIP_Z);
+  stripMesh.castShadow = false;
+  stripMesh.receiveShadow = false;
+  markClean(stripMesh);
   group.add(stripMesh);
 
   /* ---- right-hand column ornaments ----------------------------------------------------------- */
@@ -213,15 +217,39 @@ export function buildReady(ctx: SetContext): StageSet {
   // frames the plaque in the upper part of the viewport so the HTML dock always has room below.
   const COMPACT_SCALE = 1.12;
   let compactMode = false;
+
+  // the strip anchor follows the mesh (position + compact scale) and also publishes its four
+  // projected corners, so the HTML overlay can be mapped onto the exact quad on the plaque
+  const stripBoxes = {
+    strip: new THREE.Box3(),
+    stripTL: new THREE.Box3(),
+    stripTR: new THREE.Box3(),
+    stripBR: new THREE.Box3(),
+    stripBL: new THREE.Box3(),
+  };
+  const placeStrip = (compact: boolean) => {
+    const x = compact ? 0 : stripCx;
+    const s = compact ? COMPACT_SCALE : 1;
+    backing.position.x = x;
+    backing.scale.set(s, s, 1);
+    stripMesh.position.x = x;
+    stripMesh.scale.set(s, s, 1);
+    const x0 = x - (STRIP_W * s) / 2;
+    const x1 = x + (STRIP_W * s) / 2;
+    const y0 = stripCy - (STRIP_H * s) / 2;
+    const y1 = stripCy + (STRIP_H * s) / 2;
+    stripBoxes.strip.copy(box(x0, x1, y0, y1, STRIP_Z, STRIP_Z));
+    stripBoxes.stripTL.copy(box(x0, x0, y1, y1, STRIP_Z, STRIP_Z));
+    stripBoxes.stripTR.copy(box(x1, x1, y1, y1, STRIP_Z, STRIP_Z));
+    stripBoxes.stripBR.copy(box(x1, x1, y0, y0, STRIP_Z, STRIP_Z));
+    stripBoxes.stripBL.copy(box(x0, x0, y0, y0, STRIP_Z, STRIP_Z));
+  };
   const setCompact = (compact: boolean) => {
     compactMode = compact;
-    const x = compact ? 0 : stripCx;
-    backing.position.x = x;
-    backing.scale.set(compact ? COMPACT_SCALE : 1, compact ? COMPACT_SCALE : 1, 1);
-    stripMesh.position.x = x;
-    stripMesh.scale.set(compact ? COMPACT_SCALE : 1, compact ? COMPACT_SCALE : 1, 1);
+    placeStrip(compact);
     for (const obj of rightColumn) obj.visible = !compact;
   };
+  placeStrip(false);
 
   /* ---- camera -------------------------------------------------------------------------------- */
   const camera = (aspect: number): CameraSpec => {
@@ -255,16 +283,12 @@ export function buildReady(ctx: SetContext): StageSet {
     box(innerX0 + x0, innerX0 + x1, innerY0 + y0, innerY0 + y1, z0, z1);
   const cx = INNER_W / 2;
   const cy = INNER_H / 2;
-  const stripCxAbs = stripCx + cx;
-  const stripCyAbs = stripCy + cy;
-  const col = COL_CX + cx;
-  void col;
 
   return {
     group,
     anchors: {
       plaque: abox(0, INNER_W, 0, INNER_H, -0.1, EZ + 0.06),
-      strip: abox(stripCxAbs - STRIP_W / 2 - 0.05, stripCxAbs + STRIP_W / 2 + 0.05, stripCyAbs - STRIP_H / 2 - 0.05, stripCyAbs + STRIP_H / 2 + 0.05),
+      ...stripBoxes,
       heading: abox(cx + 0.0, cx + 1.2, cy + 0.56, cy + 1.02),
       share: abox(cx + 0.08, cx + 1.12, cy + 0.06, cy + 0.42),
       download: abox(cx + 0.08, cx + 1.12, cy - 0.43, cy - 0.07),

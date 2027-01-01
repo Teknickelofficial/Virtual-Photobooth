@@ -273,13 +273,6 @@ export function captureComposite(slots: FeedSlot[], people = slots.length): HTML
     slot.draw(ctx, r.x, r.y, r.w, r.h, true);
     ctx.restore();
   });
-  // one shared light wash over the whole frame so it reads as a single photograph
-  const g = ctx.createLinearGradient(0, 0, 0, PHOTO_H);
-  g.addColorStop(0, "rgba(255,244,220,0.09)");
-  g.addColorStop(0.35, "rgba(255,255,255,0)");
-  g.addColorStop(1, "rgba(0,0,0,0.14)");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, PHOTO_W, PHOTO_H);
   return c;
 }
 
@@ -352,12 +345,6 @@ function renderClassicPaper(
       ctx.textAlign = "center";
       ctx.fillText(String(i + 1), r.x + r.w / 2, r.y + r.h / 2 + 22);
     }
-    // soft print sheen along the top edge
-    const sheen = ctx.createLinearGradient(0, r.y, 0, r.y + 90);
-    sheen.addColorStop(0, "rgba(255,255,255,0.14)");
-    sheen.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = sheen;
-    ctx.fillRect(r.x, r.y, r.w, 90);
     ctx.restore();
     // hairline print border
     ctx.save();
@@ -379,6 +366,118 @@ export function formatSessionDate(date: Date): string {
   return `${mm}/${dd}/${yy}`;
 }
 
+/* ---- adaptive date ink ------------------------------------------------------------------------ */
+
+function parseHexColor(color: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
+  if (!m) return null;
+  let hex = m[1];
+  if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+  const v = Number.parseInt(hex, 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+
+function srgbToLinear(v: number) {
+  const c = v / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(r: number, g: number, b: number) {
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+function contrastRatio(a: number, b: number) {
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+const DATE_INK_LIGHT = "#fffaf0";
+const DATE_INK_DARK = "#14110d";
+/** Enough contrast for bold display text on a photo (WCAG large-text threshold). */
+const DATE_MIN_CONTRAST = 3.0;
+/** Luminance spread under the date box above which the backdrop counts as busy. */
+const DATE_BUSY_SPREAD = 0.1;
+
+type DateInk = { fill: string; outline: string | null };
+type DateBackdrop = { luminance: number; spread: number };
+
+function measureBackdrop(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): DateBackdrop | null {
+  const cw = ctx.canvas.width;
+  const ch = ctx.canvas.height;
+  const x0 = Math.max(0, Math.floor(x));
+  const y0 = Math.max(0, Math.floor(y));
+  const x1 = Math.min(cw, Math.ceil(x + w));
+  const y1 = Math.min(ch, Math.ceil(y + h));
+  if (x1 <= x0 || y1 <= y0) return null;
+  let data: Uint8ClampedArray;
+  try {
+    data = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  } catch {
+    return null;
+  }
+  const count = (x1 - x0) * (y1 - y0);
+  let linSum = 0;
+  let srgbSum = 0;
+  let srgbSqSum = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    linSum += relativeLuminance(r, g, b);
+    const l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    srgbSum += l;
+    srgbSqSum += l * l;
+  }
+  const mean = srgbSum / count;
+  const variance = Math.max(0, srgbSqSum / count - mean * mean);
+  return { luminance: linSum / count, spread: Math.sqrt(variance) };
+}
+
+/**
+ * Pure decision behind the date ink: the designed ink stays when it has enough contrast against
+ * the backdrop's mean luminance; otherwise the nearer of near-white / near-black wins, with a
+ * subtle opposing outline when the backdrop is busy (large luminance spread).
+ */
+export function chooseDateInk(
+  backdrop: { luminance: number; spread: number } | null,
+  designed: string,
+): { fill: string; outline: string | null } {
+  if (!backdrop) return { fill: designed, outline: null };
+  const designedRgb = parseHexColor(designed);
+  if (designedRgb) {
+    const designedLum = relativeLuminance(designedRgb[0], designedRgb[1], designedRgb[2]);
+    if (contrastRatio(designedLum, backdrop.luminance) >= DATE_MIN_CONTRAST) {
+      return { fill: designed, outline: null };
+    }
+  }
+  const lightLum = relativeLuminance(255, 250, 240);
+  const darkLum = relativeLuminance(20, 17, 13);
+  const useLight = contrastRatio(lightLum, backdrop.luminance) >= contrastRatio(darkLum, backdrop.luminance);
+  if (backdrop.spread < DATE_BUSY_SPREAD) {
+    return { fill: useLight ? DATE_INK_LIGHT : DATE_INK_DARK, outline: null };
+  }
+  // busy backdrop: a soft opposing outline keeps the strokes readable over mixed pixels
+  return {
+    fill: useLight ? DATE_INK_LIGHT : DATE_INK_DARK,
+    outline: useLight ? "rgba(16, 13, 10, 0.5)" : "rgba(255, 250, 240, 0.62)",
+  };
+}
+
+/**
+ * Pick the date ink against what is actually under the date box (photo pixels after filtering,
+ * plus any artwork).
+ */
+function pickDateInk(
+  ctx: CanvasRenderingContext2D,
+  designed: string,
+  cx: number,
+  cy: number,
+  textW: number,
+  textSize: number,
+): DateInk {
+  const backdrop = measureBackdrop(ctx, cx - textW / 2 - textSize * 0.2, cy - textSize * 0.62, textW + textSize * 0.4, textSize * 1.24);
+  return chooseDateInk(backdrop, designed);
+}
+
 function drawDateStamp(ctx: CanvasRenderingContext2D, style: StripStyle, date: Date) {
   const d = style.date;
   if (!d) return;
@@ -390,9 +489,8 @@ function drawDateStamp(ctx: CanvasRenderingContext2D, style: StripStyle, date: D
   const baseSize = d.size * sx;
   const text = formatSessionDate(date);
   ctx.save();
-  ctx.fillStyle = d.color;
-  ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
   // shrink to fit the designed date area (never spill over the artwork)
   let size = baseSize;
   const font = (px: number) => `${d.weight} ${px}px ${d.family}`;
@@ -405,18 +503,39 @@ function drawDateStamp(ctx: CanvasRenderingContext2D, style: StripStyle, date: D
     ctx.font = font(size);
     w = widthOf();
   }
-  if (spacing > 0) {
-    const chars = Array.from(text);
-    const total = chars.reduce((a, ch) => a + ctx.measureText(ch).width, 0) + spacing * (chars.length - 1);
-    let x = cx - total / 2;
-    ctx.textAlign = "left";
-    for (const ch of chars) {
-      ctx.fillText(ch, x, cy);
-      x += ctx.measureText(ch).width + spacing;
+  // drawn after photos + foreground, so the ink adapts to the filtered photo underneath
+  const ink = pickDateInk(ctx, d.color, cx, cy, w, size);
+  ctx.font = font(size);
+  const paint = (mode: "fill" | "stroke") => {
+    if (spacing > 0) {
+      const chars = Array.from(text);
+      const total = chars.reduce((a, ch) => a + ctx.measureText(ch).width, 0) + spacing * (chars.length - 1);
+      let x = cx - total / 2;
+      ctx.textAlign = "left";
+      for (const ch of chars) {
+        if (mode === "fill") ctx.fillText(ch, x, cy);
+        else ctx.strokeText(ch, x, cy);
+        x += ctx.measureText(ch).width + spacing;
+      }
+    } else {
+      ctx.textAlign = "center";
+      if (mode === "fill") ctx.fillText(text, cx, cy);
+      else ctx.strokeText(text, cx, cy);
     }
-  } else {
-    ctx.fillText(text, cx, cy);
+  };
+  if (ink.outline) {
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(1.5, size * 0.07);
+    ctx.strokeStyle = ink.outline;
+    ctx.shadowColor = ink.outline;
+    ctx.shadowBlur = Math.max(2, size * 0.09);
+    paint("stroke");
+    ctx.restore();
   }
+  ctx.fillStyle = ink.fill;
+  paint("fill");
   ctx.restore();
 }
 
@@ -444,12 +563,13 @@ function renderTemplateStrip(
   }
 
   for (let i = 0; i < style.photoCount; i++) {
+    // slotRect is the foreground's transparent window bbox expanded by a few pixels: the photo is
+    // drawn oversized with a plain rectangular clip and the opaque foreground masks the real edge.
     const r = slotRect(style, i);
-    const def = style.slots[i];
-    const radius = (def?.r ?? 0) * (STRIP_W / 591);
     const photo = photos[i];
     ctx.save();
-    roundRectPath(ctx, r.x, r.y, r.w, r.h, radius);
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
     if (photo) {
       drawPhotoCover(ctx, photo, r);

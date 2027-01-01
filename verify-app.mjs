@@ -15,6 +15,8 @@ const viewports = {
   phone: { width: 390, height: 844 },
   tablet: { width: 820, height: 1180 },
   small: { width: 1280, height: 720 },
+  laptop: { width: 1366, height: 768 },
+  zoom: { width: 720, height: 450 },
 };
 
 const browser = await chromium.launch({

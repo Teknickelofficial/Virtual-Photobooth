@@ -6,6 +6,7 @@ import {
   fitCamera,
   labelPlane,
   makeLabelTexture,
+  markClean,
   mirrorResolution,
   tiledMaterial,
   type CameraSpec,
@@ -155,18 +156,18 @@ export function buildCustomize(ctx: SetContext): StageSet {
   const STRIP_CX = 0;
   const STRIP_CY = 2.16;
   const STRIP_CZ = -0.985;
-  const stripMat = new THREE.MeshPhysicalMaterial({
+  // Unlit paper: the interactive strip the visitor paints on is the HTML canvas overlay in
+  // Customize.tsx; this mesh only backs it with the same untouched pixels on the clean layer.
+  const stripMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color("#ffffff"),
-    roughness: 0.62,
-    clearcoat: 0.28,
-    clearcoatRoughness: 0.35,
-    envMapIntensity: 0.6,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
   const strip = new THREE.Mesh(new THREE.PlaneGeometry(STRIP_WORLD_W, STRIP_WORLD_H), stripMat);
   strip.position.set(STRIP_CX, STRIP_CY, STRIP_CZ);
-  strip.castShadow = true;
-  strip.receiveShadow = true;
+  strip.castShadow = false;
+  strip.receiveShadow = false;
+  markClean(strip);
   group.add(strip);
 
   // little brass clips holding the strip to the burlap board
@@ -405,8 +406,7 @@ export function buildCustomize(ctx: SetContext): StageSet {
 
   const update = (time: number, _dt: number) => {
     now = time;
-    // gentle warmth flicker on the strip so the paper feels lit by the booth lamps
-    stripMat.envMapIntensity = 0.6 + Math.sin(time * 1.3) * 0.04;
+    // the strip itself is unlit and colour-exact, so only the tabletop animation uses the clock
     void now;
   };
 

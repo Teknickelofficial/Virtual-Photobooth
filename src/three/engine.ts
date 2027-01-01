@@ -19,6 +19,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { createMaterialLibrary, type MaterialLibrary } from "./materials";
 import { disposeObject } from "./geometry";
 import {
+  CLEAN_LAYER,
   makeBlankStripCanvas,
   type CameraAnim,
   type Quality,
@@ -287,7 +288,11 @@ export class PhotoboothEngine {
       this.gtao = null;
     }
 
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), this.quality === "low" ? 0.16 : 0.26, 0.5, 0.9);
+    // Bloom is reserved for HDR emissive props (lamps, indicator jewels, glowing signs): the
+    // threshold sits at 1.0, the ceiling of unlit colours/textures, so paper, photos and screens
+    // can never be picked up by it. Screens and strips additionally skip the composer entirely
+    // (clean pass in renderCleanPass below).
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), this.quality === "low" ? 0.16 : 0.26, 0.5, 1.0);
     this.composer.addPass(this.bloom);
 
     this.blur = new ShaderPass(MOTION_BLUR_SHADER);
@@ -527,6 +532,9 @@ export class PhotoboothEngine {
       } else {
         this.composer.render(dt);
       }
+      // Clean pass: screens and strips are drawn straight to the canvas after the post-processed
+      // frame, so bloom, GTAO, motion blur and tone mapping never touch their pixels.
+      this.renderCleanPass();
     } catch (err) {
       console.error("Stage render failed", err);
       this.contextLost = true;
@@ -536,6 +544,49 @@ export class PhotoboothEngine {
 
     this.publishAnchors(set);
   };
+
+  /**
+   * Draws the objects on CLEAN_LAYER (camera feeds, unlit strip surfaces) directly to the default
+   * framebuffer after the composer's OutputPass. Tone mapping is switched off for this pass, so
+   * these surfaces show their exact sRGB texture pixels unbloomed and untouched by any post
+   * effect. A depth-only prepass of the regular scene (layer 0) runs first so geometry in front
+   * of a clean surface (the dispenser slot lip, the plaque frame…) still occludes it.
+   */
+  private renderCleanPass() {
+    const renderer = this.renderer;
+    const background = this.scene.background;
+    const toneMapping = renderer.toneMapping;
+    const shadowAutoUpdate = renderer.shadowMap.autoUpdate;
+    this.scene.background = null;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(null);
+    // 1) depth prepass of layer 0 with colour writes masked out (the composer's pixels stay)
+    const masked: THREE.Material[] = [];
+    this.scene.traverse((obj) => {
+      const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!mat) return;
+      for (const m of Array.isArray(mat) ? mat : [mat]) {
+        if (m.colorWrite) {
+          m.colorWrite = false;
+          masked.push(m);
+        }
+      }
+    });
+    renderer.clearDepth();
+    this.camera.layers.set(0);
+    renderer.render(this.scene, this.camera);
+    for (const m of masked) m.colorWrite = true;
+    // 2) clean surfaces over the composer output, depth-tested against the scene prepass
+    this.camera.layers.set(CLEAN_LAYER);
+    renderer.render(this.scene, this.camera);
+    this.camera.layers.set(0);
+    renderer.autoClear = true;
+    renderer.toneMapping = toneMapping;
+    renderer.shadowMap.autoUpdate = shadowAutoUpdate;
+    this.scene.background = background;
+  }
 
   private publishAnchors(set: StageSet) {
     if (!this.onAnchors) return;

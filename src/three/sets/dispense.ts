@@ -3,6 +3,7 @@ import {
   addStandardLights,
   box,
   fitCamera,
+  markClean,
   tiledMaterial,
   type CameraSpec,
   type SetContext,
@@ -141,7 +142,7 @@ export function buildDispense(ctx: SetContext): StageSet {
     addScrew(group, x, y, screwZ - 0.004, 0.044, mats.brassDark);
   }
 
-  // warm practical light inside the cavity so the paper and brass walls glow
+  // warm practical light inside the cavity for the brass walls (the paper strip is unlit)
   const cavityLight = new THREE.PointLight("#ffd9a0", 2.3, 3.2, 2);
   cavityLight.position.set(-0.35, 0.52, 0.26);
   group.add(cavityLight);
@@ -173,18 +174,18 @@ export function buildDispense(ctx: SetContext): StageSet {
   stripGeo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   stripGeo.setIndex(indices);
 
-  const stripMat = new THREE.MeshPhysicalMaterial({
+  // Unlit paper: no lights, ambient, clearcoat or env reflections touch it. The mesh lives on the
+  // clean layer, so the engine draws the strip texture straight to the canvas after post-processing.
+  const stripMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color("#f4efe4"),
-    roughness: 0.78,
-    clearcoat: 0.12,
-    clearcoatRoughness: 0.5,
     side: THREE.DoubleSide,
-    envMapIntensity: 0.4,
+    toneMapped: false,
   });
   const strip = new THREE.Mesh(stripGeo, stripMat);
-  strip.castShadow = true;
-  strip.receiveShadow = true;
+  strip.castShadow = false;
+  strip.receiveShadow = false;
   strip.frustumCulled = false;
+  markClean(strip);
   group.add(strip);
 
   let progress = 0;

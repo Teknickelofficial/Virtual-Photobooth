@@ -27,9 +27,20 @@ export const STRIP_H = 3600;
 export const TEMPLATE_W = 591;
 export const TEMPLATE_H = 1772;
 
-/** A photo window in the 591 × 1772 template coordinate space. */
+/**
+ * A photo window in the 591 × 1772 template coordinate space. Template slots are plain rectangles
+ * (r = 0) derived from the foreground overlay's transparent windows; see `deriveWindows` below.
+ */
 export type SlotDef = { x: number; y: number; w: number; h: number; r: number };
 export type CanvasRect = { x: number; y: number; w: number; h: number };
+
+/** Extra template pixels a photo rectangle extends past its window so the opaque overlay masks the edge. */
+export const WINDOW_PAD = 4;
+
+/** Smallest transparent component that counts as a photo window (px² in template space). */
+const WINDOW_MIN_AREA = 5000;
+
+const win = (x: number, y: number, w: number, h: number): SlotDef => ({ x, y, w, h, r: 0 });
 
 export type DateStyleDef = {
   /** bounds in template coordinates */
@@ -88,11 +99,8 @@ export const STYLES: StripStyle[] = [
     undatedPlate: plate1,
     datedForeground: fg1,
     undatedForeground: fg1,
-    slots: [
-      { x: 59, y: 3, w: 473, h: 550, r: 2 },
-      { x: 59, y: 584, w: 473, h: 602, r: 2 },
-      { x: 59, y: 1208, w: 473, h: 561, r: 2 },
-    ],
+    // fallback values for `deriveTemplateWindows(fg1)` — kept identical to the runtime result
+    slots: [win(56, 0, 479, 556), win(56, 581, 479, 608), win(56, 1205, 479, 567)],
     date: { x: 260, y: 1666, w: 222, h: 74, color: "#111008", size: 54, weight: 800, family: SANS },
     bucketFill: false,
   },
@@ -105,11 +113,7 @@ export const STYLES: StripStyle[] = [
     undatedPlate: plate3,
     datedForeground: fg3,
     undatedForeground: fg3,
-    slots: [
-      { x: 177, y: 63, w: 351, h: 529, r: 0 },
-      { x: 177, y: 621, w: 351, h: 529, r: 0 },
-      { x: 177, y: 1180, w: 351, h: 530, r: 0 },
-    ],
+    slots: [win(174, 60, 357, 535), win(174, 618, 357, 535), win(174, 1177, 357, 536)],
     date: { x: 350, y: 1706, w: 228, h: 68, color: "#141210", size: 48, weight: 400, family: SERIF },
     bucketFill: false,
   },
@@ -122,12 +126,7 @@ export const STYLES: StripStyle[] = [
     undatedPlate: plate5,
     datedForeground: fg5,
     undatedForeground: fg5,
-    slots: [
-      { x: 62, y: 242, w: 474, h: 283, r: 24 },
-      { x: 62, y: 568, w: 474, h: 280, r: 24 },
-      { x: 62, y: 878, w: 474, h: 292, r: 24 },
-      { x: 62, y: 1200, w: 474, h: 292, r: 24 },
-    ],
+    slots: [win(59, 239, 480, 289), win(59, 565, 480, 286), win(59, 875, 480, 298), win(59, 1197, 480, 298)],
     date: { x: 200, y: 1588, w: 280, h: 94, color: "#7a3b25", size: 66, weight: 800, family: SANS },
     bucketFill: false,
   },
@@ -140,11 +139,7 @@ export const STYLES: StripStyle[] = [
     undatedPlate: plate7,
     datedForeground: fg7,
     undatedForeground: fg7,
-    slots: [
-      { x: 69, y: 102, w: 457, h: 373, r: 22 },
-      { x: 69, y: 535, w: 457, h: 372, r: 22 },
-      { x: 69, y: 968, w: 457, h: 372, r: 22 },
-    ],
+    slots: [win(66, 99, 463, 379), win(66, 532, 463, 378), win(66, 965, 463, 378)],
     date: { x: 106, y: 1406, w: 384, h: 74, color: "#141312", size: 58, weight: 600, family: SERIF, letterSpacing: 2 },
     bucketFill: false,
   },
@@ -157,11 +152,7 @@ export const STYLES: StripStyle[] = [
     undatedPlate: plate10,
     datedForeground: fg9,
     undatedForeground: fg10,
-    slots: [
-      { x: 60, y: 59, w: 470, h: 459, r: 0 },
-      { x: 60, y: 541, w: 470, h: 459, r: 0 },
-      { x: 60, y: 1022, w: 470, h: 460, r: 0 },
-    ],
+    slots: [win(57, 56, 476, 465), win(57, 538, 476, 465), win(57, 1019, 476, 466)],
     date: { x: 60, y: 1576, w: 475, h: 96, color: "#fbf4e6", size: 78, weight: 900, family: DISPLAY, letterSpacing: 1 },
     bucketFill: false,
   },
@@ -174,11 +165,8 @@ export const STYLES: StripStyle[] = [
     undatedPlate: plate11,
     datedForeground: fg11,
     undatedForeground: fg11,
-    slots: [
-      { x: 66, y: 74, w: 446, h: 464, r: 0 },
-      { x: 66, y: 549, w: 446, h: 469, r: 0 },
-      { x: 66, y: 1030, w: 446, h: 526, r: 0 },
-    ],
+    // tilted proof-sheet windows: the rectangle is the window bbox, the overlay masks the slanted edges
+    slots: [win(87, 71, 422, 470), win(79, 546, 436, 475), win(63, 1027, 446, 532)],
     date: { x: 150, y: 1660, w: 292, h: 82, color: "#f4eee2", size: 60, weight: 400, family: SERIF },
     bucketFill: false,
   },
@@ -191,11 +179,7 @@ export const STYLES: StripStyle[] = [
     undatedPlate: plate14,
     datedForeground: fg13,
     undatedForeground: fg14,
-    slots: [
-      { x: 73, y: 120, w: 413, h: 351, r: 0 },
-      { x: 73, y: 602, w: 413, h: 351, r: 0 },
-      { x: 73, y: 1084, w: 413, h: 351, r: 0 },
-    ],
+    slots: [win(70, 117, 419, 357), win(70, 599, 419, 357), win(70, 1081, 419, 357)],
     date: { x: 80, y: 1584, w: 430, h: 78, color: "#fff7ea", size: 66, weight: 700, family: SERIF },
     bucketFill: false,
   },
@@ -250,6 +234,121 @@ export function classicCellRect(index: number): CanvasRect {
 const imageCache = new Map<string, HTMLImageElement>();
 let loadingPromise: Promise<void> | null = null;
 
+/* ------------------------------------------------------------------------------------------------
+ * Photo windows derived from the foreground alpha
+ *
+ * Every template's foreground overlay is an opaque frame with `photoCount` fully transparent
+ * openings (decorations sitting in front of the photos are separate opaque islands inside those
+ * openings). The slot rectangles are the bounding boxes of those transparent components, expanded
+ * by WINDOW_PAD pixels: the photo is drawn there with a plain rectangular clip and the opaque
+ * overlay performs the final (and, for tilted windows, slanted) masking. Nothing of the plate
+ * can show through inside an opening, because the photo always extends past every window pixel.
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Expanded window rectangles (template coordinates, sorted top-to-bottom) found in one fg image. */
+export function deriveTemplateWindows(image: CanvasImageSource & { width: number; height: number }): SlotDef[] {
+  const w = image.width | 0;
+  const h = image.height | 0;
+  if (w < 2 || h < 2 || typeof document === "undefined") return [];
+  try {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return [];
+    ctx.drawImage(image, 0, 0);
+    const rgba = ctx.getImageData(0, 0, w, h).data;
+    const n = w * h;
+    const transparent = new Uint8Array(n);
+    for (let i = 0; i < n; i++) transparent[i] = rgba[i * 4 + 3] < 16 ? 1 : 0;
+    const seen = new Uint8Array(n);
+    const queue = new Int32Array(n);
+    const out: { x0: number; y0: number; x1: number; y1: number }[] = [];
+    for (let start = 0; start < n; start++) {
+      if (!transparent[start] || seen[start]) continue;
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = start;
+      seen[start] = 1;
+      let x0 = w;
+      let y0 = h;
+      let x1 = -1;
+      let y1 = -1;
+      let area = 0;
+      // 4-connected flood fill (same connectivity as the offline verification script)
+      while (head < tail) {
+        const p = queue[head++];
+        area++;
+        const x = p % w;
+        const y = (p - x) / w;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+        if (x > 0 && transparent[p - 1] && !seen[p - 1]) {
+          seen[p - 1] = 1;
+          queue[tail++] = p - 1;
+        }
+        if (x < w - 1 && transparent[p + 1] && !seen[p + 1]) {
+          seen[p + 1] = 1;
+          queue[tail++] = p + 1;
+        }
+        if (y > 0 && transparent[p - w] && !seen[p - w]) {
+          seen[p - w] = 1;
+          queue[tail++] = p - w;
+        }
+        if (y < h - 1 && transparent[p + w] && !seen[p + w]) {
+          seen[p + w] = 1;
+          queue[tail++] = p + w;
+        }
+      }
+      if (area >= WINDOW_MIN_AREA) out.push({ x0, y0, x1, y1 });
+    }
+    out.sort((a, b) => a.y0 - b.y0);
+    return out.map((b) => {
+      const ex0 = Math.max(0, b.x0 - WINDOW_PAD);
+      const ey0 = Math.max(0, b.y0 - WINDOW_PAD);
+      const ex1 = Math.min(w - 1, b.x1 + WINDOW_PAD);
+      const ey1 = Math.min(h - 1, b.y1 + WINDOW_PAD);
+      return win(ex0, ey0, ex1 - ex0 + 1, ey1 - ey0 + 1);
+    });
+  } catch {
+    return [];
+  }
+}
+
+const fgWindows = new Map<string, SlotDef[]>();
+
+function windowsForUrl(url: string): SlotDef[] {
+  const img = loadedImage(url);
+  if (!img) return [];
+  let w = fgWindows.get(url);
+  if (!w) {
+    w = deriveTemplateWindows(img);
+    if (w.length) fgWindows.set(url, w);
+  }
+  return w;
+}
+
+/** Merge the dated and undated foreground windows of every style into its slot rectangles. */
+function syncDerivedSlots() {
+  for (const style of STYLES) {
+    if (style.classic) continue;
+    const a = windowsForUrl(style.datedForeground);
+    const b = windowsForUrl(style.undatedForeground);
+    if (!a.length || !b.length) continue;
+    const merged: SlotDef[] = [];
+    for (let i = 0; i < Math.min(style.photoCount, a.length, b.length); i++) {
+      const x0 = Math.min(a[i].x, b[i].x);
+      const y0 = Math.min(a[i].y, b[i].y);
+      const x1 = Math.max(a[i].x + a[i].w, b[i].x + b[i].w);
+      const y1 = Math.max(a[i].y + a[i].h, b[i].y + b[i].h);
+      merged.push(win(x0, y0, x1 - x0, y1 - y0));
+    }
+    if (merged.length === style.photoCount) style.slots = merged;
+  }
+}
+
 function imageUrls(): string[] {
   const urls = new Set<string>();
   for (const s of STYLES) {
@@ -278,6 +377,7 @@ export function preloadStyleAssets(): Promise<void> {
           img.decoding = "async";
           img.onload = () => {
             imageCache.set(url, img);
+            syncDerivedSlots();
             resolve();
           };
           img.onerror = () => resolve();
@@ -285,7 +385,10 @@ export function preloadStyleAssets(): Promise<void> {
           imageCache.set(url, img);
         }),
     ),
-  ).then(() => undefined);
+  ).then(() => {
+    // images already complete before their handler was attached still sync here
+    syncDerivedSlots();
+  });
   return loadingPromise;
 }
 

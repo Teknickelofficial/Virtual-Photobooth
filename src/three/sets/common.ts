@@ -4,6 +4,19 @@ import { makeTextTexture, type TextLine } from "../procedural";
 
 export type Quality = "high" | "medium" | "low";
 
+/**
+ * Layer for surfaces that must show their exact pixels: camera feeds and photo strips. They are
+ * skipped by the post-processed main pass (bloom / GTAO / motion blur / ACES) and drawn straight
+ * to the canvas afterwards in the engine's clean pass, unlit and without tone mapping.
+ */
+export const CLEAN_LAYER = 1;
+
+/** Put an unlit screen / paper surface on the clean pass. */
+export function markClean<T extends THREE.Object3D>(obj: T): T {
+  obj.layers.set(CLEAN_LAYER);
+  return obj;
+}
+
 export type CameraSpec = {
   position: [number, number, number];
   target: [number, number, number];
@@ -284,9 +297,10 @@ export function makeLabelTexture(
 }
 
 export function labelPlane(w: number, h: number, tex: THREE.Texture, opts: { transparent?: boolean; roughness?: number } = {}) {
+  // unlit label art: never tone mapped, never brighter than its texture (so it cannot bloom)
   const mat = opts.transparent
-    ? new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: true })
-    : new THREE.MeshBasicMaterial({ map: tex, toneMapped: true });
+    ? new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false })
+    : new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
   mesh.renderOrder = 2;
   return mesh;
