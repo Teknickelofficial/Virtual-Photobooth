@@ -12,7 +12,10 @@ const browser = await chromium.launch({
   headless: true,
   args: ["--ignore-gpu-blocklist", "--enable-webgl", "--use-gl=angle", "--enable-unsafe-swiftshader"],
 });
-const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+const VW = Number(process.env.VW) || 1440;
+const VH = Number(process.env.VH) || 900;
+console.log(`### viewport ${VW}x${VH}`);
+const context = await browser.newContext({ viewport: { width: VW, height: VH }, deviceScaleFactor: 1 });
 
 const FEED = [0, 160, 255]; // #00a0ff
 const BANDS = [

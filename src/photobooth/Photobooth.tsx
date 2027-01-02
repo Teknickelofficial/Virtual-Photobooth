@@ -90,7 +90,7 @@ function anchorsFor(scene: SceneName, boothMode: BoothMode, raw: Anchors): Ancho
       need = "actions";
       break;
     case "ready":
-      names = ["plaque", "strip", "heading", "share", "download", "note"];
+      names = ["plaque", "strip", "stripTL", "stripTR", "stripBR", "stripBL", "heading", "share", "download", "note"];
       need = "heading";
       break;
   }

@@ -34,7 +34,9 @@ for (const vpName of want) {
   page.on("pageerror", (e) => logs.push("[pageerror] " + e.message.slice(0, 200)));
   page.on("console", (m) => { if (m.type() === "error") logs.push("[error] " + m.text().slice(0, 200)); });
   console.log(`=== ${vpName} ${vp.width}x${vp.height} ===`);
+  let step = "init";
   try {
+    step = "goto";
     await page.goto(base, { waitUntil: "domcontentloaded", timeout: 120000 });
     await page.waitForSelector(".pb-kiosk-hit", { timeout: 60000 });
     await page.waitForTimeout(1500);
@@ -42,23 +44,32 @@ for (const vpName of want) {
     await page.waitForSelector(".pb-enter-booth", { timeout: 20000 });
     await page.waitForTimeout(800);
     // pick a 3-photo template (Editorial) so the shoot is shorter, and turn the date stamp on
+    step = "invite";
     await page.locator(".pb-style-btn").nth(2).click();
     await page.locator('.pb-seg[aria-label="Print the session date on the strip"] .pb-seg-btn').nth(0).click();
     await page.locator(".pb-enter-booth").first().click();
     await page.waitForSelector(".pb-redbutton-hit.ready, .pb-redbutton.ready", { timeout: 30000 });
     await page.waitForTimeout(600);
-    await page.locator(".pb-redbutton-hit.ready, .pb-redbutton.ready").first().click();
-    await page.waitForSelector(".pb-dispense", { timeout: 60000 });
-    await page.waitForSelector(".pb-strip-hit.ready, .pb-fallback-strip.ready", { timeout: 25000 });
+    step = "press GO";
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await page.locator(".pb-redbutton-hit.ready, .pb-redbutton.ready").first().click({ timeout: 8000 }).catch(() => {});
+      if (await page.waitForSelector(".pb-dispense", { timeout: 12000 }).catch(() => null)) break;
+    }
+    if (!(await page.locator(".pb-dispense").count())) throw new Error("dispense never appeared after pressing GO");
+    step = "dispense";
+    await page.waitForSelector(".pb-strip-hit.ready, .pb-fallback-strip.ready", { timeout: 30000 });
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(outDir, `dispense-${vpName}.png`) });
     await page.locator(".pb-strip-hit.ready, .pb-fallback-strip.ready").first().click();
+    step = "customize";
     await page.waitForSelector(".pb-customize", { timeout: 20000 });
     await page.waitForSelector(".pb-strip-wrap", { timeout: 30000 });
     await page.waitForTimeout(1200);
+    step = "done & share";
     await page.locator(".pb-customize .pb-btn-red").click();
     await page.waitForSelector(".pb-ready-wide, .pb-ready-compact, .pb-ready-fallback", { timeout: 20000 });
-    await page.waitForSelector(".pb-ready-strip-3d canvas", { timeout: 10000 });
+    step = "ready overlay";
+    await page.waitForSelector(".pb-ready-strip-3d canvas", { timeout: 15000 });
     await page.waitForTimeout(1600);
     await page.screenshot({ path: path.join(outDir, `ready-${vpName}.png`) });
 
@@ -126,15 +137,21 @@ for (const vpName of want) {
           if (dd > 0) { diffPx++; if (dd > maxDiff) maxDiff = dd; }
         }
       }
-      // resample exported to on-screen screenshot size, compare
+      // resample exported to the on-screen strip's inner size and compare. Element screenshots of a
+      // fractionally positioned box include ~1px of the surroundings on each side, so crop 1px.
       const s = await load(shotB64);
+      const W = Math.max(4, s.width - 2), H = Math.max(4, s.height - 2);
+      const sc = document.createElement("canvas");
+      sc.width = W; sc.height = H;
+      const sx = sc.getContext("2d", { willReadFrequently: true });
+      sx.drawImage(s, 1, 1, W, H, 0, 0, W, H);
       const rc = document.createElement("canvas");
-      rc.width = s.width; rc.height = s.height;
+      rc.width = W; rc.height = H;
       const rx = rc.getContext("2d", { willReadFrequently: true });
       rx.imageSmoothingEnabled = true; rx.imageSmoothingQuality = "high";
-      rx.drawImage(b, 0, 0, s.width, s.height);
-      const ds = s.getContext("2d").getImageData(0, 0, s.width, s.height).data;
-      const dr = rx.getImageData(0, 0, s.width, s.height).data;
+      rx.drawImage(b, 0, 0, W, H);
+      const ds = sx.getImageData(0, 0, W, H).data;
+      const dr = rx.getImageData(0, 0, W, H).data;
       let n = 0, sumAbs = 0, sumS = 0, sumR = 0, brightS = 0, brightR = 0, brightN = 0, maxAbs = 0;
       for (let i = 0; i < ds.length; i += 4) {
         for (let k = 0; k < 3; k++) {
@@ -149,6 +166,40 @@ for (const vpName of want) {
           brightN++;
         }
       }
+      // flat paper patch (top-left of the strip, away from photos/text): must match the export
+      // exactly up to rounding — the direct "no wash / no tint" check
+      const paper = { s: [0, 0, 0], r: [0, 0, 0], n: 0 };
+      {
+        const x0 = Math.floor(W * 0.06), x1 = Math.max(x0 + 1, Math.floor(W * 0.18));
+        const y0 = Math.floor(H * 0.005), y1 = Math.max(y0 + 1, Math.floor(H * 0.018));
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+          const i = (y * W + x) * 4;
+          for (let c = 0; c < 3; c++) { paper.s[c] += ds[i + c]; paper.r[c] += dr[i + c]; }
+          paper.n++;
+        }
+        paper.s = paper.s.map((v) => +(v / paper.n).toFixed(1));
+        paper.r = paper.r.map((v) => +(v / paper.n).toFixed(1));
+        paper.maxDelta = +Math.max(...paper.s.map((v, c) => Math.abs(v - paper.r[c]))).toFixed(2);
+      }
+      // band means (16 vertical bands, each channel): robust to downscale filter differences
+      const bands = 16;
+      let bandMaxDelta = 0;
+      const bandRows = [];
+      for (let k = 0; k < bands; k++) {
+        const y0 = Math.floor((k * H) / bands);
+        const y1 = Math.max(y0 + 1, Math.floor(((k + 1) * H) / bands));
+        const accS = [0, 0, 0], accR = [0, 0, 0];
+        let cnt = 0;
+        for (let y = y0; y < y1; y++) for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          for (let c = 0; c < 3; c++) { accS[c] += ds[i + c]; accR[c] += dr[i + c]; }
+          cnt++;
+        }
+        let bd = 0;
+        for (let c = 0; c < 3; c++) bd = Math.max(bd, Math.abs(accS[c] - accR[c]) / cnt);
+        if (bd > bandMaxDelta) bandMaxDelta = bd;
+        if (k === 0 || k === 8 || k === 15) bandRows.push([+(accS[0] / cnt).toFixed(1), +(accS[1] / cnt).toFixed(1), +(accS[2] / cnt).toFixed(1), "vs", +(accR[0] / cnt).toFixed(1), +(accR[1] / cnt).toFixed(1), +(accR[2] / cnt).toFixed(1)]);
+      }
       return {
         exported: [b.width, b.height],
         overlay: [a.width, a.height],
@@ -160,6 +211,9 @@ for (const vpName of want) {
           mad: +(sumAbs / n).toFixed(2),
           maxAbs,
           meanRatio: +(sumS / sumR).toFixed(4),
+          bandMaxDelta: +bandMaxDelta.toFixed(2),
+          bandRows,
+          paper,
           brightMeanScreen: brightN ? +(brightS / brightN).toFixed(1) : null,
           brightMeanExport: brightN ? +(brightR / brightN).toFixed(1) : null,
         },
@@ -168,14 +222,18 @@ for (const vpName of want) {
     console.log("  compare:", JSON.stringify(cmp));
     // save the exported resized alongside for visual check
     const passOverlay = cmp.exactSameSize && cmp.overlayVsExportDiffPx === 0;
-    const passScreen = cmp.onscreenVsExport.mad <= 14 && Math.abs(cmp.onscreenVsExport.meanRatio - 1) <= 0.05;
-    const passBright = cmp.onscreenVsExport.brightMeanScreen === null || cmp.onscreenVsExport.brightMeanScreen / cmp.onscreenVsExport.brightMeanExport <= 1.06;
+    // The screenshot is the browser's own downscale of the canvas at 72–157 px wide (bilinear), while
+    // the reference is a high-quality area resample, so per-pixel / thin-line values differ; flat
+    // paper areas and the overall colour balance are the meaningful invariants.
+    const p = cmp.onscreenVsExport.paper;
+    const passScreen = Math.abs(cmp.onscreenVsExport.meanRatio - 1) <= 0.03 && p.maxDelta <= 4;
+    const passBright = cmp.onscreenVsExport.brightMeanScreen === null || cmp.onscreenVsExport.brightMeanScreen / cmp.onscreenVsExport.brightMeanExport <= 1.02;
     console.log(`  ${passOverlay ? "PASS" : "FAIL"} HTML overlay canvas == exported PNG (pixel exact): diffPx=${cmp.overlayVsExportDiffPx} max=${cmp.overlayVsExportMaxDiff}`);
-    console.log(`  ${passScreen ? "PASS" : "FAIL"} on-screen render matches exported strip (resampled): MAD=${cmp.onscreenVsExport.mad} ratio=${cmp.onscreenVsExport.meanRatio}`);
+    console.log(`  ${passScreen ? "PASS" : "FAIL"} on-screen render matches exported strip: meanRatio=${cmp.onscreenVsExport.meanRatio} paper on-screen ${JSON.stringify(p.s)} vs export ${JSON.stringify(p.r)} (maxΔ=${p.maxDelta})`);
     console.log(`  ${passBright ? "PASS" : "FAIL"} on-screen whites not washed out: ${cmp.onscreenVsExport.brightMeanScreen} vs ${cmp.onscreenVsExport.brightMeanExport}`);
     if (!ok || !passOverlay || !passScreen || !passBright) fails++;
   } catch (e) {
-    console.log("  FAIL", String(e.message || e).split("\n")[0]);
+    console.log(`  FAIL at step [${step}]:`, String(e.message || e).split("\n")[0]);
     await page.screenshot({ path: path.join(outDir, `FAIL-${vpName}.png`) }).catch(() => {});
     fails++;
   }

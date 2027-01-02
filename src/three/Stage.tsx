@@ -104,7 +104,7 @@ export function useStageEngine(opts: {
         scene: initial.current.scene,
         boothMode: initial.current.boothMode,
         reducedMotion: initial.current.reducedMotion,
-        onAnchors: (next) => { (window as unknown as { __dbgAnchors?: unknown }).__dbgAnchors = next; setAnchors(next); },
+        onAnchors: (next) => setAnchors(next),
         onQuality: (q) => setQuality(q),
         onFailure: (msg) => setFailureMessage(msg),
       });

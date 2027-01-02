@@ -290,7 +290,6 @@ export function Ready({ local, sharedDataUrl, gallery, saved, notify, onStartOve
       </div>
     ) : null;
 
-  (window as unknown as { __dbgReady?: unknown }).__dbgReady = { local: !!local, activeCanvas: !!activeCanvas, pic: !!stripPicture, overlay: !!stripOverlay, rect: stripRect, style: stripOverlayStyle, keys: Object.keys(anchors), tl: !!anchors.stripTL, tr: !!anchors.stripTR, br: !!anchors.stripBR, bl: !!anchors.stripBL };
   const galleryNode = gallery.length > 0 && (
     <>
       <div className="pb-gallery-label">YOUR VIRTUAL GALLERY · SAVED ON THIS DEVICE</div>
